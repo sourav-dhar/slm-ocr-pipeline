@@ -17,9 +17,15 @@ fmt:
     cargo fmt --all
 
 # Check lint and formatting in both languages without changing tracked files
-lint:
+lint: lint-python lint-rust
+
+# Lint the Python code and check its formatting
+lint-python:
     uv run --locked ruff check
     uv run --locked ruff format --check
+
+# Check the Rust formatting, then run clippy with warnings denied
+lint-rust:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -27,10 +33,22 @@ lint:
 typecheck:
     uv run --locked pyright
 
-# Run the Python tests with a coverage report, then the Rust tests
-test:
+# Run the tests in both languages
+test: test-python test-rust
+
+# Run the Python tests with a coverage report
+test-python:
     uv run --locked pytest
+
+# Run the Rust tests
+test-rust:
     cargo test --workspace --locked
 
-# Run lint, typecheck and test; changes no tracked files
-check: lint typecheck test
+# Run every check; changes no tracked files
+check: check-python check-rust
+
+# The Python half of check, run by CI's Python job
+check-python: lint-python typecheck test-python
+
+# The Rust half of check, run by CI's Rust job
+check-rust: lint-rust test-rust
