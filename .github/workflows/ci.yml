@@ -10,8 +10,10 @@
 # One job builds the API's and the worker's images and checks them
 # (`just images`, `just test-images`), one puts the stack on a kind cluster, and
 # the last measures the job store on a kind cluster of its own, when what it
-# measures changed. `ci-ok` stands for every job in this workflow, so it is the one
-# check from this workflow that branch protection needs.
+# measures changed. On a pull request into main, the job that puts the stack on
+# kind runs only if the change can affect it, which the job `changes` decides
+# (scripts/ci_jobs.py). `ci-ok` stands for every job in this workflow, so it is
+# the one check from this workflow that branch protection needs.
 #
 # Third-party actions are pinned to a commit SHA, with the release tag in a
 # comment. Bump the SHA and the comment together.
@@ -38,6 +40,31 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Whether a pull request can affect the jobs on kind: whether it changes what
+  # they build, deploy or run (scripts/ci_jobs.py lists it). On main, by hand and
+  # on a pull request into another branch they always run. A job of its own, so
+  # that those it skips start no runner.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      # `false` if the jobs on kind have nothing to test.
+      kind: ${{ steps.decide.outputs.kind }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # And the parents of the commit, which for a pull request is its merge
+          # into its base.
+          fetch-depth: 2
+
+      - name: Decide whether the change can affect the jobs on kind
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: python3 scripts/ci_jobs.py decide
+
   python:
     runs-on: ubuntu-24.04
     # The tests take 12 to 16 minutes, by the runner's speed.
@@ -978,6 +1005,9 @@ jobs:
   # the scaling and the scraping in one, everything else in the other.
   kubernetes:
     name: kubernetes (${{ matrix.shard }})
+    needs: changes
+    # Skipped only when `changes` says so: after a failed decision they run.
+    if: ${{ !cancelled() && needs.changes.outputs.kind != 'false' }}
     runs-on: ubuntu-24.04
     # About twice what each takes on this runner (docs/kubernetes.md, "In CI").
     timeout-minutes: 35
@@ -1184,6 +1214,7 @@ jobs:
   ci-ok:
     if: always()
     needs:
+      - changes
       - python
       - worker
       - mcp
@@ -1200,14 +1231,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require every job to have succeeded
+      # Here, and not in the script below, which is the pull request's own copy:
+      # what failed or was cancelled fails this job whatever the script says.
+      - name: Require that no job failed or was cancelled
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "job results: $RESULTS"
-          for result in $RESULTS; do
-            if [ "$result" != "success" ]; then
-              echo "::error::a required job finished with '$result'"
-              exit 1
-            fi
-          done
+          echo "$NEEDS"
+          echo "::error::a job failed or was cancelled"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require every job to have succeeded, or to have been skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # The jobs that may be skipped, when `changes` says they have nothing
+          # to test.
+          SKIPPABLE: kubernetes
+        run: python3 scripts/ci_jobs.py gate

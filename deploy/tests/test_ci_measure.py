@@ -48,7 +48,7 @@ def test_the_measurements_wait_for_the_decision() -> None:
 def test_the_job_is_required_and_the_tests_job_does_not_measure() -> None:
     jobs = _jobs()
     assert "kubernetes-measure" in jobs["ci-ok"]["needs"]
-    # ci-ok fails a skipped job, so this one has no condition of its own.
+    # ci-ok fails this job if it is skipped, so it has no condition of its own.
     assert "if" not in jobs["kubernetes-measure"]
     runs = [s.get("run") for s in jobs["kubernetes"]["steps"]]
     assert "just kind-test" in runs
