@@ -1,0 +1,21 @@
+# One proxy, reached with kubectl port-forward as the tests reach the API, with
+# requests and a limit that leave the node room for the stack (C103).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: slm-ocr
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 1
+        container:
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+      envoyService:
+        type: ClusterIP

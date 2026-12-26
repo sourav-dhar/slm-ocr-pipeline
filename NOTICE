@@ -147,8 +147,9 @@ allowed by the amendment of 2026-12-24 to docs/adr/0005.
 ---
 
 The kind cluster of `deploy/` (docs/kubernetes.md). `just kind-up` downloads
-kind v0.33.0, kubectl v1.37.0 and the release manifests of KEDA 2.21.2 and of
-the Prometheus Operator v0.96.0, each Apache License, Version 2.0, and pulls
+kind v0.33.0, kubectl v1.37.0 and the release manifests of KEDA 2.21.2, of
+the Prometheus Operator v0.96.0 and of Envoy Gateway v1.10.1, each Apache
+License, Version 2.0, and pulls
 the images below, by digest, from their publishers into registries on the
 machine that runs it. None is included in this repository or redistributed by
 the project; they are allowed by the amendment of 2026-12-25 to docs/adr/0005.
@@ -197,6 +198,27 @@ the project; they are allowed by the amendment of 2026-12-25 to docs/adr/0005.
     plugins, the Prometheus one among them, on a distroless Debian 13 base,
     which holds base-files, ca-certificates, media-types, netbase, tzdata and
     tzdata-legacy.
+
+  - Envoy Gateway, Apache License, Version 2.0, installed from its release
+    manifest of v1.10.1, which carries its CRDs and those of the Gateway API
+    v1.6.1 (Apache License, Version 2.0): its image, envoyproxy/gateway:v1.10.1,
+    which runs the controller, its certificate job and the shutdown manager
+    beside each proxy:
+
+        sha256:2a44052a88f02ae07e693543b19f88a8b800e6487433b9ec63d3eefff05cf9fd
+
+    One statically linked program on Google's distroless base-nossl (Debian 13),
+    which holds base-files, ca-certificates, media-types, netbase, tzdata,
+    tzdata-legacy and the GNU C Library, under the LGPL-2.1.
+
+  - Envoy, Apache License, Version 2.0: its distroless image,
+    envoyproxy/envoy:distroless-v1.40.2, which runs the gateway's proxies:
+
+        sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
+
+    Envoy, dynamically linked to the GNU C Library, on distroless
+    base-nossl-debian13, which holds base-files, ca-certificates, media-types,
+    netbase, tzdata, tzdata-legacy and the GNU C Library, under the LGPL-2.1.
 
   - CNCF Distribution's registry, Apache License, Version 2.0: registry:3:
 

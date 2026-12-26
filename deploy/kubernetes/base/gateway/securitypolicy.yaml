@@ -1,0 +1,28 @@
+# Every route on the gateway needs an API key (C133), read from
+# "Authorization: Bearer <key>". Envoy takes the key out of the request and sends
+# the client's ID on in x-slm-ocr-client, replacing any the client sent. The keys
+# are in the Secret gateway-api-keys, one entry per client ID, which the kind
+# overlay generates and a production cluster's operator creates.
+#
+# Add no other SecurityPolicy without this same apiKeyAuth: one on a route, a
+# rule or a listener takes this one's place there, and does not merge with it,
+# so that what it covers would be served with no key. A test fails on one.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: slm-ocr
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: slm-ocr
+  apiKeyAuth:
+    credentialRefs:
+      - group: ""
+        kind: Secret
+        name: gateway-api-keys
+    extractFrom:
+      - headers:
+          - Authorization
+    forwardClientIDHeader: x-slm-ocr-client
+    sanitize: true

@@ -1,0 +1,26 @@
+# The contract's jobs, and nothing else: the health paths and the metrics port are
+# not reachable through the gateway (C132). Envoy starts the timeout once the
+# request has been received in full, so it bounds the API's work after the last
+# byte and never cuts an upload; Envoy's default is 15 s. It is above C132's
+# 55 s: a wait for a turn, one for a connection, the check and one slow command of
+# the job store. That leaves out the wait for a check slot (up to 30 s more with
+# either overlay's settings) and the job store's other commands, so a slow store
+# can get a 504 here while the API still queues the job (docs/kubernetes.md,
+# "The gateway").
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api
+spec:
+  parentRefs:
+    - name: slm-ocr
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1/jobs
+      backendRefs:
+        - name: api
+          port: 8080
+      timeouts:
+        request: 90s

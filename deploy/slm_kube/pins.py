@@ -22,6 +22,17 @@ KUBECTL_SHA256 = {
     "linux-arm64": "922df28df248cc00a9e025f947704f1d1482de64ece54cfe57e61f19eaf1eef3",
 }
 
+# The hooks' gitleaks, which a test runs the project's configuration with.
+GITLEAKS_VERSION = "8.30.1"
+# https://github.com/gitleaks/gitleaks/releases/download/v<version>/
+# gitleaks_<version>_<os>_<x64|arm64>.tar.gz
+GITLEAKS_SHA256 = {
+    "darwin-amd64": "dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709",
+    "darwin-arm64": "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5",
+    "linux-amd64": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
+    "linux-arm64": "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080",
+}
+
 
 @dataclass(frozen=True)
 class Manifest:
@@ -46,7 +57,14 @@ PROMETHEUS_OPERATOR = Manifest(
     sha256="c376a7be496538663958e2ac55ac726857f6b785384af9aa69f2bf4499b42be2",
     path="monitoring/downloads/prometheus-operator-v0.96.0.yaml",
 )
-MANIFESTS = (KEDA, PROMETHEUS_OPERATOR)
+ENVOY_GATEWAY = Manifest(
+    url=(
+        "https://github.com/envoyproxy/gateway/releases/download/v1.10.1/install.yaml"
+    ),
+    sha256="fee298f4b50aecf1e61a356ca89df7efa12b07e897ed1e1a86f57e9fbe0ffb70",
+    path="envoy-gateway/downloads/install-v1.10.1.yaml",
+)
+MANIFESTS = (KEDA, PROMETHEUS_OPERATOR, ENVOY_GATEWAY)
 
 # The local registry's image, CNCF Distribution (C109).
 REGISTRY_IMAGE = (

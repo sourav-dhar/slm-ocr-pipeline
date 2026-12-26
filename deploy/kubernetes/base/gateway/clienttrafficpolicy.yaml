@@ -1,0 +1,12 @@
+# TLS 1.2 at least (C135).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: slm-ocr
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: slm-ocr
+  tls:
+    minVersion: "1.2"

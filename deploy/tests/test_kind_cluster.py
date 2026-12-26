@@ -32,8 +32,8 @@ def _conditions(object_: Any) -> dict[str, str]:
     return {c["type"]: c["status"] for c in object_["status"].get("conditions", [])}
 
 
-def test_keda_and_the_prometheus_operator_are_ready() -> None:
-    for namespace in ("keda", "monitoring"):
+def test_keda_the_prometheus_operator_and_envoy_gateway_are_ready() -> None:
+    for namespace in ("keda", "monitoring", "envoy-gateway-system"):
         deployments = get("deployments", "--namespace", namespace)["items"]
         assert deployments
         for deployment in deployments:
@@ -145,7 +145,7 @@ def test_every_running_pod_runs_the_digest_its_manifest_names() -> None:
             assert found.endswith(f"@{digest}"), (namespace, image, found)
             checked.add(container["name"])
     # The job store, the engine, KEDA's three, the operator, Prometheus and its
-    # reloaders, and Grafana.
+    # reloaders, Grafana, and the gateway's controller and proxies.
     assert {
         "valkey",
         "engine",
@@ -157,6 +157,9 @@ def test_every_running_pod_runs_the_digest_its_manifest_names() -> None:
         "config-reloader",
         "init-config-reloader",
         "grafana",
+        "envoy-gateway",
+        "envoy",
+        "shutdown-manager",
     } <= checked
 
 

@@ -14,6 +14,7 @@ members = [
 
 [manifest.dependency-groups]
 dev = [
+    { name = "cryptography", specifier = ">=51.0.1" },
     { name = "git-cliff", specifier = ">=2.14.2" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "markdown-it-py", specifier = ">=4.4.0" },

@@ -32,15 +32,15 @@ def get(*arguments: str) -> Any:
 
 
 @contextmanager
-def sampling[T](read: Callable[[], T]) -> Generator[list[T]]:
-    """What ``read`` answers, every second while the block runs."""
+def sampling[T](read: Callable[[], T], every: float = 1) -> Generator[list[T]]:
+    """What ``read`` answers, every ``every`` seconds while the block runs."""
     samples: list[T] = []
     stop = threading.Event()
 
     def sample() -> None:
         while not stop.is_set():
             samples.append(read())
-            stop.wait(1)
+            stop.wait(every)
 
     sampler = threading.Thread(target=sample)
     sampler.start()
@@ -184,7 +184,7 @@ def _running(*arguments: str) -> Generator[tuple[subprocess.Popen[str], Path]]:
 
 @contextmanager
 def port_forward(
-    resource: str, port: int, namespace: str = NAMESPACE
+    resource: str, port: int, namespace: str = NAMESPACE, *, scheme: str = "http"
 ) -> Generator[str]:
     """The base URL of a local port forwarded to ``port`` of ``resource``, as
     ``service/api`` or ``pod/api-…``, in ``namespace``, the stack's unless
@@ -195,7 +195,7 @@ def port_forward(
         def address() -> str | None:
             said = output.read_text(encoding="utf-8")
             if found := re.search(r"Forwarding from 127\.0\.0\.1:(\d+)", said):
-                return f"http://127.0.0.1:{found[1]}"
+                return f"{scheme}://127.0.0.1:{found[1]}"
             assert process.poll() is None, f"port-forward ended: {said}"
             return None
 

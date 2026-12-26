@@ -1,13 +1,13 @@
 # The Kubernetes target
 
-The Kubernetes **target** is the Rust [API](api.md), the [worker](worker.md), an **engine** and the [job store](job-store.md), deployed with Kustomize from [`deploy/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/): on a [kind](https://kind.sigs.k8s.io) cluster here and in CI, with a **simulator** as its engine and fake GPUs, and in a production shape that is checked but not applied. The [milestone 9 breakdown](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/plans/milestone-09-kubernetes.md) sets out how it is deployed and scaled. In place are [the two images](#the-images) the project builds, the cluster, its platform, the [job store](#the-job-store) on it, [the API, the worker and the engine](#the-workloads), [their autoscaling](#scaling) from zero, [default-deny network policies](#network-policies), [the scraping of their metrics](#scraping) and [the dashboards](#dashboards). Terms in **bold** are defined in [`GLOSSARY.md`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/GLOSSARY.md).
+The Kubernetes **target** is the Rust [API](api.md), the [worker](worker.md), an **engine** and the [job store](job-store.md), deployed with Kustomize from [`deploy/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/): on a [kind](https://kind.sigs.k8s.io) cluster here and in CI, with a **simulator** as its engine and fake GPUs, and in a production shape that is checked but not applied. The [milestone 9 breakdown](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/plans/milestone-09-kubernetes.md) sets out how it is deployed and scaled. In place are [the two images](#the-images) the project builds, the cluster, its platform, the [job store](#the-job-store) on it, [the API, the worker and the engine](#the-workloads), [their autoscaling](#scaling) from zero, [default-deny network policies](#network-policies), [the scraping of their metrics](#scraping), [the dashboards](#dashboards) and, in front of the API, [the gateway](#the-gateway) with TLS and [API keys](#api-keys). Terms in **bold** are defined in [`GLOSSARY.md`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/GLOSSARY.md).
 
 | Path | What it holds |
 |---|---|
-| [`deploy/kubernetes/base/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/base/) | What every cluster gets: the API, the worker, the engine and the job store, their Services and configuration, their [ScaledObjects](#scaling), their [monitors](#scraping), the [network policies](#network-policies) and the job store's [users](#users). No namespace, no Secrets' values and no sizes that differ by cluster. |
+| [`deploy/kubernetes/base/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/base/) | What every cluster gets: the API, the worker, the engine and the job store, their Services and configuration, their [ScaledObjects](#scaling), their [monitors](#scraping), the [network policies](#network-policies), the [gateway](#the-gateway) and the job store's [users](#users). No namespace, no Secrets' values and no sizes that differ by cluster. |
 | [`deploy/kubernetes/overlays/kind/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/overlays/kind/) | The namespace `slm-ocr`, sizes that fit a laptop's Docker, the images built here named by their tag, and Secrets generated from files that git ignores. |
 | [`deploy/kubernetes/overlays/production/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/overlays/production/) | Production sizes, a storage class and image registry to fill in, and Secrets named but made by the operator. |
-| [`deploy/kubernetes/platform/kind/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/platform/kind/) | What the kind cluster runs beneath the stack: KEDA, the Prometheus Operator, one Prometheus and Grafana. |
+| [`deploy/kubernetes/platform/kind/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/platform/kind/) | What the kind cluster runs beneath the stack: KEDA, the Prometheus Operator, one Prometheus, Grafana and [Envoy Gateway](#the-gateway). |
 | [`deploy/dashboards/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/dashboards/) | The [Grafana dashboards](#dashboards), as JSON. |
 | [`deploy/kind/cluster.yaml`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/deploy/kind/cluster.yaml) | The kind cluster. |
 | [`deploy/slm_kube/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/slm_kube/) | The code behind the recipes. |
@@ -58,19 +58,29 @@ It needs Docker, with about 8 GiB of memory for its virtual machine on a Mac; `j
 
 ```sh
 just kind-up        # the local registry, the cluster, its fake GPUs and its platform
-just kind-secrets   # the job store's passwords and users, in files git ignores
+just kind-secrets   # the job store's passwords and users, and the gateway's certificate and test keys, in files git ignores
 just kind-deploy    # build the images, load them and apply the kind overlay
 just kind-test      # the tests on kind, which change the job store
 just kind-down      # delete the cluster; --all deletes the registry too
 ```
 
-`just kind-up` writes the cluster's kubeconfig to a file of its own, so that your current context is left as it is, and prints the `export KUBECONFIG=…` that points `kubectl` at it. `just kind-deploy` stops, naming `just kind-secrets`, when the files are missing or out of date. It builds the two images as [`just images`](#building-them) does, loads them into the CPU node with `kind load docker-image`, writes their tag, the commit's, into the kind overlay (in `image-tag/`, which git ignores) and applies it, and waits for every workload to be ready. The overlay names them with `imagePullPolicy: Never`, so that an image that was not loaded fails at once instead of being pulled. A tree with changes is built under the same `-dirty` tag each time, so the API and the worker are then restarted to run what was built.
+`just kind-up` writes the cluster's kubeconfig to a file of its own, so that your current context is left as it is, and prints the `export KUBECONFIG=…` that points `kubectl` at it. `just kind-deploy` stops, naming `just kind-secrets`, when the files are missing or out of date, or the gateway's certificate has under 30 days left. It builds the two images as [`just images`](#building-them) does, loads them into the CPU node with `kind load docker-image`, writes their tag, the commit's, into the kind overlay (in `image-tag/`, which git ignores) and applies it, and waits for every workload to be ready and [the gateway](#the-gateway) to be programmed. The overlay names them with `imagePullPolicy: Never`, so that an image that was not loaded fails at once instead of being pulled. A tree with changes is built under the same `-dirty` tag each time, so the API and the worker are then restarted to run what was built.
 
 An idle cluster runs no worker and no engine: [KEDA starts them](#scaling) when a job is submitted. Submit a document through a port forwarded to the API:
 
 ```sh
 kubectl port-forward --namespace slm-ocr service/api 8080:8080   # in one terminal
 curl -F document=@contracts/examples/documents/two-page-text.pdf http://127.0.0.1:8080/v1/jobs
+```
+
+or through [the gateway](#the-gateway), over TLS and with an [API key](#api-keys):
+
+```sh
+kubectl port-forward --namespace envoy-gateway-system "$(kubectl get service --namespace envoy-gateway-system \
+  --selector=gateway.envoyproxy.io/owning-gateway-name=slm-ocr --output name)" 8443:443   # in one terminal
+curl --cacert deploy/kubernetes/overlays/kind/secrets/gateway-ca.crt \
+  -H "Authorization: Bearer $(cat deploy/kubernetes/overlays/kind/secrets/contract.api-key)" \
+  -F document=@contracts/examples/documents/two-page-text.pdf https://localhost:8443/v1/jobs
 ```
 
 [The dashboards](#dashboards) are at `http://127.0.0.1:3000` while a port is forwarded to Grafana:
@@ -85,7 +95,7 @@ kubectl port-forward --namespace monitoring service/grafana 3000:3000
 
 The kubelets run with `singleProcessOOMKill: true`. Without it, a container that reaches its memory limit has every process killed; with it, the kernel kills one process, the one with the highest score ([Out of memory](#out-of-memory)), so a parse that needs too much memory is killed alone and its worker goes on. It is a requirement of any cluster that runs this stack, set in the kubelet's configuration, which a managed cluster may not let its operator change.
 
-The platform, from [`platform/kind/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/platform/kind/): KEDA 2.21.2 in `keda`, and in `monitoring` the Prometheus Operator v0.96.0 with one Prometheus v3.17.0, and Grafana 13.4.1. The release manifests of KEDA and the operator are downloaded by version, checked against SHA-256s in the repository and applied with every image overridden to a digest.
+The platform, from [`platform/kind/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/platform/kind/): KEDA 2.21.2 in `keda`; in `monitoring`, the Prometheus Operator v0.96.0 with one Prometheus v3.17.0, and Grafana 13.4.1; and [Envoy Gateway](#the-gateway) v1.10.1 in `envoy-gateway-system`. The release manifests of KEDA, the operator and Envoy Gateway are downloaded by version, checked against SHA-256s in the repository and applied with every image overridden to a digest.
 
 ### The local registry
 
@@ -161,7 +171,7 @@ Everything in the namespace is closed by default: a policy denies all ingress an
 
 | From | To | Port | Why |
 |---|---|---|---|
-| Anyone, inside or outside the cluster | `api` | 8080 | Clients submit documents and read jobs; the gateway of milestone 12 narrows this to itself |
+| Anyone, inside or outside the cluster | `api` | 8080 | [The gateway](#the-gateway) and other clients submit documents and read jobs; a later task of milestone 12 narrows this to the gateway |
 | `api` | `valkey` | 6379 | Jobs and their results |
 | `worker` | `valkey` | 6379 | The job stream |
 | `worker` | `engine` | 8000 | Recognition requests |
@@ -179,6 +189,110 @@ Everything in the namespace is closed by default: a policy denies all ingress an
 - **The cluster must enforce them.** kind's own CNI does; a CNI that does not ignores them without a word. A connection made before a policy is applied survives it, so the overlays render the policies before every workload, and `kubectl apply` makes them first. On a cluster that already ran the stack without them, restart its pods to end the connections made before.
 
 [The tests on kind](#in-ci) open each connection from a fresh pod or from the program's own and check that it is let through or dropped.
+
+## The gateway
+
+[Envoy Gateway](https://gateway.envoyproxy.io) v1.10.1 stands in front of the API: its proxy terminates TLS and passes the contract's jobs on to the Service `api`. It is configured with the [Gateway API](https://gateway-api.sigs.k8s.io)'s resources and Envoy Gateway's own, in [`base/gateway/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/base/gateway/); the [milestone 12 breakdown](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/plans/milestone-12-gateway.md) (C131 to C137) sets out what it does. Every route on it needs an [API key](#api-keys). Rate limits, and the narrowing of the API's network policy to the gateway, are later tasks of that milestone: until then the gateway limits no client, and the API still takes connections from any pod in the cluster, which reaches it with no key.
+
+| Object | Name | What it says |
+|---|---|---|
+| `GatewayClass` | `slm-ocr` | Envoy Gateway's controller serves its gateways |
+| `Gateway` | `slm-ocr` | One HTTPS listener on 443 with the certificate of the Secret `gateway-tls`; no plain-HTTP listener |
+| `EnvoyProxy` | `slm-ocr` | The proxies: their image by digest, the CPU pool, a read-only root, an access log without query strings; kind 1 replica with a `ClusterIP` Service, production 2 behind a `LoadBalancer` |
+| `SecurityPolicy` | `slm-ocr` | On the `Gateway`: every route needs an [API key](#api-keys) |
+| `ValidatingAdmissionPolicy` and its binding | `slm-ocr-gateway-api-keys` | The keys' Secret takes [no value the gateway cannot read](#api-keys) |
+| `HTTPRoute` | `api` | The path prefix `/v1/jobs` to the Service `api`, port 8080, with a timeout of 90 s |
+| `ClientTrafficPolicy` | `slm-ocr` | TLS 1.2 at least |
+
+**Only the contract's jobs are routed.** `/healthz`, `/readyz`, the metrics and every path outside `/v1/jobs` are answered 404 by the gateway itself, and a plain-HTTP request to its port is not answered. `Location` stays the relative `jobs/<job_id>`, which resolves behind the gateway unchanged. The hop from the proxy to the API is plain HTTP inside the cluster.
+
+**The route's timeout** bounds what the API may take once the gateway has received a request in full, not the upload, which Envoy does not count. It is 90 s, above the 55 s of `API_SUBMISSION_WAIT` (10 s) for a turn, `API_REDIS_POOL_TIMEOUT` (5 s) for one connection, `API_CHECK_TIMEOUT` (10 s) for the check and [30 s](api.md#configuration) for the job store to answer one command; Envoy's default of 15 s would answer 504 to a submission the API was still working on.
+
+**What the 55 s does not cover.** It is not the most the API may take:
+
+- The wait for a check slot. At most `API_MAX_CHECKS` [checks](api.md#document-checks) run at once, and `API_CHECK_TIMEOUT` starts only once a check has its slot. With kind's 8 submissions and 2 checks, or production's 16 and 4, a submission can wait up to 30 s more for one.
+- The job store's other commands. A submission sends several (`XLEN`, `INFO memory`, `SET`, then the transaction that queues the job), each behind its own wait for a connection (up to 5 s) and each with its own 30 s limit, and no timeout covers the request as a whole.
+
+With a healthy job store the API answers within about 50 s (10 + 30 + 10), so 90 s holds. **With a slow job store the gateway can answer 504 while the API goes on to queue the job.**
+
+A test renders each overlay and fails if the timeout is not above the 55 s as its settings make it, and a test on kind has an answer that comes 20 s after its request passed through, where a route with no timeout of its own answers 504.
+
+### Its install
+
+`just kind-up` installs Envoy Gateway from its release's `install.yaml`, downloaded by version and checked against a SHA-256 in [`pins.py`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/deploy/slm_kube/pins.py), which carries Envoy Gateway's custom resources and the Gateway API v1.6.1's. [`platform/kind/envoy-gateway/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/platform/kind/envoy-gateway/) overrides every image to its digest, the shutdown manager's in the controller's configuration among them, and leaves out the rate-limit service's, which local limits do not use. Its manifests are applied server-side, as its custom resources are too large for a client-side apply. Controller and proxies run in `envoy-gateway-system`; the proxies' image is the version and digest Envoy Gateway v1.10.1 itself defaults to.
+
+**The controller can read every Secret in the cluster.** `install.yaml` gives it `get`, `list` and `watch` on Secrets through a `ClusterRole`, so it can read the job store's passwords, and counts among what can. Limiting what it watches to some namespaces would not change that here, since the Secrets it must read, the gateway's certificate, sit in `slm-ocr` beside the job store's; only a namespace of its own for the `Gateway` and its Secrets would, with more cross-namespace references to keep right. So the install is kept as its publisher ships it.
+
+**Its pods.** The proxies run as the user 65532 with every capability dropped, no privilege escalation, the `RuntimeDefault` seccomp profile, no service account token and a read-only root file system; the `EnvoyProxy` sets the last, and Envoy Gateway the rest by default. The controller keeps its publisher's settings, with a token that reads what its `ClusterRole` allows.
+
+**Measured** on kind v0.33.0 with Kubernetes v1.37.0 and the kind overlay, the install by `just kind-up`, its images already in the local registry, and the memory, the runtime's working set as `crictl stats` reads it, by the gateway's tests of `just kind-test`: on GitHub's `ubuntu-24.04` runner (4 CPUs, 16 GB, [run](https://github.com/daharalabs/slm-ocr-pipeline/actions/runs/51905084293/job/160477368466)), ready 13 s after its manifests were applied, with the controller at 39 MiB, the proxy at 17 MiB and its shutdown manager at 19 MiB after the contract suite had passed through it. On an Apple M6 MacBook with 32 GB (macOS 27.2.1), in Docker Desktop 29.9.3's virtual machine with 12 CPUs and 7.75 GiB, ready after 14 s, and 51, 37 and 21 MiB after the tests other than the contract suite, with the machine short of memory and the controller restarted twice for a lost leader lease; the three nodes then used about 2.3 GiB of the virtual machine.
+
+### TLS
+
+**On kind**, `just kind-secrets` makes a certificate authority and a server certificate, ECDSA P-256 and valid for 90 days, for `localhost`, `127.0.0.1` and `api.slm-ocr.test` (`.test` is reserved, RFC 6761), in [`overlays/kind/secrets/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/overlays/kind/secrets/): the overlay makes the Secret `gateway-tls` from them, and `gateway-ca.crt` is what a client trusts. The authority's key is not kept. Running it again keeps the certificate until 30 days before it expires. The [contract suite](contract.md) trusts the authority through `SSL_CERT_FILE`, which its HTTP client, HTTPX, reads; `curl` takes `--cacert`.
+
+**In production**, the operator installs Envoy Gateway v1.10, as KEDA is installed, and provides the Secret `gateway-tls` in `slm-ocr`, of type `kubernetes.io/tls`, from [cert-manager](https://cert-manager.io) or otherwise: the manifests only name it. The proxies' Service is a `LoadBalancer`; every route through it needs an [API key](#api-keys), so the operator also creates the keys' Secret. The kind cluster installs no cert-manager, which would add images and custom resources for one certificate.
+
+### API keys
+
+A [`SecurityPolicy`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/deploy/kubernetes/base/gateway/securitypolicy.yaml) with `apiKeyAuth` on the `Gateway` asks every call on every route for a key, which a client sends as `Authorization: Bearer <key>`. A call with no key, a wrong or deleted one, or one anywhere else, such as in a query parameter or under another header, is answered 401 by the gateway and never reaches the API. The gateway takes the `Authorization` header out of the request it passes on, and sends the client's ID in `x-slm-ocr-client`, replacing any value the client sent.
+
+**Add no other policy without the same keys.** Envoy Gateway does not merge policies: a `SecurityPolicy` on a route, a rule or a listener takes the place of the `Gateway`'s there, so one added for CORS alone, say, would serve that route with no key. A test renders each overlay and fails on any other `SecurityPolicy` without the same `apiKeyAuth`, and on a route attached to anything but this `Gateway`. It cannot see what a cluster's operator adds by other means: give such a policy the same `apiKeyAuth`.
+
+**Issued.** A key is `slmocr_` followed by 32 random bytes in base64url, 43 characters:
+
+```sh
+uv run --locked --directory deploy python -m slm_kube keys new <client>
+```
+
+It prints the key alone, with no newline. The client ID is letters, digits, `.`, `_` and `-`. The prefix lets the repository's [`.gitleaks.toml`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/.gitleaks.toml) find a key committed by mistake, which the hooks of `just hooks` check for.
+
+**Stored.** In the Secret `gateway-api-keys` in `slm-ocr`, one entry per client ID, with the key as its value, which must be ASCII and not empty: `apiKeyAuth` keeps keys as they are, not hashed. [Encrypt Secrets at rest](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/), and limit who can read them in `slm-ocr`; [the gateway's controller can](#its-install). Envoy holds the keys in its configuration, marked sensitive, so its configuration dump shows them redacted.
+
+On kind, `just kind-secrets` writes keys for the clients `contract`, `mcp` and `limit-test` into `overlays/kind/secrets/<client>.api-key`, which git ignores, and the overlay makes the Secret from them; running it again keeps them. In production the operator creates the Secret, from the repository's root. The commands go on only if a key was made:
+
+```sh
+umask 077
+uv run --locked --directory deploy python -m slm_kube keys new partner > partner.api-key &&
+  test -s partner.api-key &&
+  kubectl create secret generic gateway-api-keys --namespace slm-ocr --from-file=partner=partner.api-key
+```
+
+Delete the file once the client has its key; git ignores `*.api-key` in this repository.
+
+**Rotated.** Add the client's new key under a new client ID and give it to the client. Both keys are taken until the old one is deleted, so the client is never without one:
+
+```sh
+umask 077
+uv run --locked --directory deploy python -m slm_kube keys new partner.2027-01 > partner.api-key &&
+  test -s partner.api-key &&
+  printf '{"stringData":{"partner.2027-01":"%s"}}' "$(cat partner.api-key)" |
+  kubectl patch secret gateway-api-keys --namespace slm-ocr --type=merge --patch-file=/dev/stdin
+```
+
+The patch is read from standard input so that the key is in no process's arguments.
+
+**Revoked.** Once the client uses its new key, or at once for a key that leaked, delete the entry:
+
+```sh
+kubectl patch secret gateway-api-keys --namespace slm-ocr --type=merge --patch='{"data":{"partner":null}}'
+```
+
+The gateway takes up a change to the Secret by itself, with no pod restarted. **A key is revoked once a call with it is answered 401**: make that call. Until then the proxies may still hold it, as they keep their last configuration whenever Envoy Gateway fails to build a new one, or is not running.
+
+**A value the gateway cannot read is refused.** An empty value, or one that is not UTF-8 text, makes Envoy Gateway v1.10.1 fail to build the proxies' configuration: the proxies keep the last one, with every key it held, so a key deleted from then on is still taken, and no call is answered 500. The [`ValidatingAdmissionPolicy`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/deploy/kubernetes/base/gateway/validatingadmissionpolicy.yaml) `slm-ocr-gateway-api-keys` refuses to create or update the Secret `gateway-api-keys` in `slm-ocr` with a value that is empty or not ASCII, which no key issued here is. It is cluster-scoped, so applying it needs that permission.
+
+The policy does not check a Secret stored before it was applied, or while it or its binding was gone. This checks one, and changes nothing:
+
+```sh
+kubectl annotate secret gateway-api-keys --namespace slm-ocr slm-ocr/check=1 --overwrite --dry-run=server
+```
+
+A Secret that holds such a value is refused, with the client IDs at fault. Remove or replace all of them in one update, which the policy takes; until then it refuses every other. Then confirm with a call that each key deleted meanwhile is answered 401.
+
+**What closes the gateway.** If `gateway-api-keys` is missing, or two client IDs hold the same key, the gateway answers **every** call 500 and passes none on.
+
+**Never logged.** The API never gets the key. The proxy's access log records no request header but the user agent, `X-Forwarded-For`, `X-Request-Id` and the authority, and writes the path without its query (Envoy's `%PATH(NQ)%`), so that a key sent in the query by mistake is not written; a test on kind looks for one in the logs of the proxy, the controller and the API, and in the proxy's configuration dump. A key that a client puts in the path itself, or in one of those headers, would be written. Keep the proxy's log level at its default: at `debug`, Envoy logs each request's headers, `Authorization` among them.
 
 ## Scaling
 
@@ -375,19 +489,22 @@ Dependabot covers none of these: each is raised by hand, in a pull request of it
 | kubectl v1.37.0 | `pins.py` | `https://dl.k8s.io/release/<version>/bin/<os>/<arch>/kubectl.sha256` | The same |
 | KEDA 2.21.2 manifest | `pins.py` | `keda-2.21.2.yaml` of the release | `shasum -a 256` of the file |
 | Prometheus Operator v0.96.0 bundle | `pins.py` | `bundle.yaml` of the release | `shasum -a 256` of the file |
+| Envoy Gateway v1.10.1 manifest | `pins.py` | `install.yaml` of the release | `shasum -a 256` of the file |
 | kind node image, Kubernetes v1.37.0 | [`cluster.yaml`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/deploy/kind/cluster.yaml) | The digest in kind v0.33.0's release notes | The new release's notes |
 | Registry, `registry:3` | `pins.py` | `docker buildx imagetools inspect registry:3` | The same |
 | KEDA's three images | [`platform/kind/keda/`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/deploy/kubernetes/platform/kind/keda/kustomization.yaml) | `imagetools inspect` of each tag | The same |
 | Operator, reloader, Prometheus | [`platform/kind/monitoring/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/platform/kind/monitoring/) | `imagetools inspect` of each tag | The same; the reloader is patched into the operator's arguments, and a patch `test` fails on a new tag |
 | Grafana 13.4.1, distroless | [`platform/kind/monitoring/grafana.yaml`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/deploy/kubernetes/platform/kind/monitoring/grafana.yaml) | `imagetools inspect` of the tag | The same; keep a variant with the bundled plugins, not `-slim`, and read [`NOTICE`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/NOTICE) against its contents |
+| Envoy Gateway's image | [`platform/kind/envoy-gateway/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/deploy/kubernetes/platform/kind/envoy-gateway/) | `imagetools inspect` of the tag | The same; the configuration's references are patched, and a patch `test` fails on a changed configuration |
+| Envoy v1.40.2, distroless | [`base/gateway/envoyproxy.yaml`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/deploy/kubernetes/base/gateway/envoyproxy.yaml) | Envoy Gateway's own default (`DefaultEnvoyProxyImage`) | Raise it with Envoy Gateway |
 | Valkey 9.2.2 | [`base/valkey.yaml`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/deploy/kubernetes/base/valkey.yaml) and `compose.yaml` | `imagetools inspect` of the tag | Dependabot, with `compose.yaml` |
 | Simulator v1.1.0 | [`base/engine.yaml`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/deploy/kubernetes/base/engine.yaml) and `compose.yaml` | `imagetools inspect` of the tag | Dependabot, with `compose.yaml` |
 
-Every digest is that of the multi-platform index, so it names the same image on `linux/amd64` and `linux/arm64`. A new image goes into [`NOTICE`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/NOTICE) with its notable contents, and an image not named in [ADR 0005](adr/0005-licence-and-terms-constraints.md)'s amendment of 2026-12-25 needs a further one.
+Every digest is that of the multi-platform index, so it names the same image on `linux/amd64` and `linux/arm64`. A new image goes into [`NOTICE`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/NOTICE) with its notable contents, and an image not named in [ADR 0005](adr/0005-licence-and-terms-constraints.md)'s amendments of 2026-12-25 needs a further one.
 
 ## In CI
 
-The `kubernetes` job of [`ci.yml`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/.github/workflows/ci.yml), which `ci-ok` requires, runs `just kind-up`, builds the two images from the Actions cache, then runs `just kind-secrets`, `just kind-deploy` and `just kind-test` on GitHub's runner, and prints every pod's state and logs when one fails. It runs as two shards side by side, each on a cluster of its own: `scaling` runs the tests of [scaling](#scaling) and of [scraping and the dashboards](#scraping), and `workloads` all the others, among them any new module's. The tests of the rendered manifests, the dashboards' structure among them, run in the Python job. On GitHub's runner the `workloads` shard took 15 min 52 s and `scaling` 15 min 3 s, side by side, and `kubernetes-measure`, when it measured, 8 min 42 s ([run of pull request #201](https://github.com/daharalabs/slm-ocr-pipeline/actions/runs/51891611080)).
+The `kubernetes` and `kubernetes-gateway` jobs of [`ci.yml`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/.github/workflows/ci.yml), which `ci-ok` requires, put the stack on clusters of their own: `kubernetes-gateway` runs [the gateway](#the-gateway)'s tests, and `kubernetes` the rest. The `kubernetes` job runs `just kind-up`, builds the two images from the Actions cache, then runs `just kind-secrets`, `just kind-deploy` and `just kind-test` on GitHub's runner, and prints every pod's state and logs when one fails. It runs as two shards side by side, each on a cluster of its own: `scaling` runs the tests of [scaling](#scaling) and of [scraping and the dashboards](#scraping), and `workloads` all the others but the gateway's, among them any new module's. The tests of the rendered manifests, the dashboards' structure among them, run in the Python job. On GitHub's runner the `workloads` shard took 15 min 52 s and `scaling` 15 min 3 s, side by side, and `kubernetes-measure`, when it measured, 8 min 42 s ([run of pull request #201](https://github.com/daharalabs/slm-ocr-pipeline/actions/runs/51891611080)). `kubernetes-gateway` took 6 min 8 s ([run of pull request #205](https://github.com/daharalabs/slm-ocr-pipeline/actions/runs/51905084293/job/160477368466)).
 
 Most tests on kind run with [KEDA paused](#scaling), one API, one worker and one engine unless a test scales them:
 
@@ -399,7 +516,8 @@ Most tests on kind run with [KEDA paused](#scaling), one API, one worker and one
 - a worker pod and an API pod patched to less memory than a parse or a check takes lose the parse process or the checker alone, not their own process;
 - applying the overlay again leaves the replicas scaled by hand;
 - [the network policies](#network-policies): from the API, the worker, the job store, Prometheus and fresh pods in the stack's, another, `monitoring` and `keda` namespaces, each connection to the stack's ports and to a server outside it is open or dropped as the table says, the DNS answers, and the policies were made before any workload;
-- [the job store's own checks](#the-job-store), for which the workers are stopped.
+- [the job store's own checks](#the-job-store), for which the workers are stopped;
+- [the gateway](#the-gateway): it is programmed and its proxy runs as above on the CPU node; the contract suite passes through it over TLS; what is outside `/v1/jobs` is 404 from it and a plain-HTTP request gets no answer; an answer 20 s after its request passes, with the network policies and without them.
 
 The [scaling](#scaling) tests run with KEDA scaling:
 

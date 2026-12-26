@@ -1,0 +1,13 @@
+# gitleaks' own rules, and one for the gateway's API keys, so that the hooks find
+# one committed by mistake (C133 of plans/milestone-12-gateway.md). A test makes a
+# key in a temporary repository and finds it there with this file.
+title = "slm-ocr"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "slm-ocr-api-key"
+description = "An API key of the gateway"
+regex = '''slmocr_[A-Za-z0-9_-]{43}'''
+keywords = ["slmocr_"]

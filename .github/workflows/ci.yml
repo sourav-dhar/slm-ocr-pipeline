@@ -8,9 +8,10 @@
 # implementation in one, against the Rust API with the worker in another, and
 # against the Modal target's application, run here without Modal, in a third.
 # One job builds the API's and the worker's images and checks them
-# (`just images`, `just test-images`), one puts the stack on a kind cluster, and
-# the last measures the job store on a kind cluster of its own, when what it
-# measures changed. `ci-ok` stands for every job in this workflow, so it is the one
+# (`just images`, `just test-images`), two put the stack on kind clusters, one
+# for the gateway's tests and one, in two shards, for the rest, and one measures
+# the job store on a kind cluster of its own, when what it measures changed.
+# `ci-ok` stands for every job in this workflow, so it is the one
 # check from this workflow that branch protection needs.
 #
 # Third-party actions are pinned to a commit SHA, with the release tag in a
@@ -975,7 +976,8 @@ jobs:
   # have something new to say, the measurements of its job store. Nothing leaves
   # the runner.
   # The tests on kind, in two jobs side by side, each on a cluster of its own:
-  # the scaling and the scraping in one, everything else in the other.
+  # the scaling and the scraping in one, everything else in the other, but the
+  # gateway's, which have the job `kubernetes-gateway` to themselves.
   kubernetes:
     name: kubernetes (${{ matrix.shard }})
     runs-on: ubuntu-24.04
@@ -986,7 +988,7 @@ jobs:
       matrix:
         include:
           - shard: workloads
-            select: not (test_kind_scaling or test_kind_monitoring)
+            select: not (test_kind_scaling or test_kind_monitoring) and not test_kind_gateway
           - shard: scaling
             select: test_kind_scaling or test_kind_monitoring
     env:
@@ -1181,6 +1183,81 @@ jobs:
               --all-containers --tail=50 || true
           done
 
+  # The gateway's tests on kind (milestone 12), on a cluster of their own beside
+  # the `kubernetes` job, which they would take past 25 minutes.
+  kubernetes-gateway:
+    runs-on: ubuntu-24.04
+    # About four times what the job took on this runner, 6 min 8 s (pull request
+    # #205).
+    timeout-minutes: 25
+    env:
+      PYTEST_ADDOPTS: --verbose -rP -k test_kind_gateway
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: just@1.59.0
+
+      - name: Install the locked environment
+        run: uv sync --locked
+
+      - name: just kind-up
+        run: just kind-up
+
+      # As in the `kubernetes` job: the images from the layer cache, which only an
+      # action is given, then loaded by `just kind-deploy`.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+      - name: Name the images after the commit
+        run: echo "IMAGE_TAG=$(uv run --locked python scripts/images.py tag)" >> "$GITHUB_ENV"
+
+      - name: Build the images, as just images does
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          IMAGE_GHA_CACHE: "1"
+          # No build record to export or upload.
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          source: .
+          files: docker-bake.hcl
+          set: "*.platform=linux/amd64"
+
+      - name: just kind-secrets
+        run: just kind-secrets
+
+      - name: just kind-deploy
+        run: just kind-deploy
+
+      - name: just kind-test
+        run: just kind-test
+
+      - name: Show the cluster's pods, events and logs
+        if: failure()
+        run: |
+          export KUBECONFIG="$HOME/.cache/slm-ocr/kind/slm-ocr.kubeconfig"
+          kubectl="$(ls "$HOME"/.cache/slm-ocr/tools/kubectl-*)"
+          "$kubectl" get nodes -o wide
+          "$kubectl" get pods --all-namespaces -o wide
+          "$kubectl" get gateways,httproutes --all-namespaces -o yaml
+          "$kubectl" get events --all-namespaces --sort-by=.lastTimestamp
+          for pod in $("$kubectl" get pods --all-namespaces \
+            -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {end}'); do
+            echo "== $pod"
+            "$kubectl" logs --namespace "${pod%/*}" "${pod#*/}" \
+              --all-containers --tail=50 || true
+          done
+
   ci-ok:
     if: always()
     needs:
@@ -1196,6 +1273,7 @@ jobs:
       - contract-modal-local
       - images
       - kubernetes
+      - kubernetes-gateway
       - kubernetes-measure
     runs-on: ubuntu-24.04
     timeout-minutes: 5

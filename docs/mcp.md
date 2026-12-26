@@ -67,7 +67,7 @@ An entry for an agent that reads an `mcpServers` map, for the Kubernetes target:
 }
 ```
 
-The gateway that asks for this key, and the keys themselves, are tasks of milestone 12 that are not built yet.
+The key is one the Kubernetes target's operator [issues](kubernetes.md#api-keys); on kind, `just kind-secrets` writes one for this tool in `deploy/kubernetes/overlays/kind/secrets/mcp.api-key`.
 
 For the Modal target, whose proxy takes a token of two parts:
 

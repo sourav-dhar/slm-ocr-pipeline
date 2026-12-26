@@ -1,0 +1,35 @@
+# The keys' Secret may hold no value that Envoy Gateway cannot read. An empty
+# value, or one that is not UTF-8 text, makes it fail to build the proxies'
+# configuration: they keep the last one, so a key deleted after that would still
+# be taken (docs/kubernetes.md, "API keys"). No key issued here is anything but
+# ASCII, so this refuses every value that is empty or is not ASCII.
+#
+# At admission a Secret's value is its base64 text. The pattern takes the base64
+# of ASCII alone: in each group of four characters, the first three are held to
+# those that leave the top bit of their byte clear. dyn() keeps the type check,
+# which reads the value as bytes, out of it. It does not check a Secret that was
+# stored before it was there.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: slm-ocr-gateway-api-keys
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+        resourceNames: ["gateway-api-keys"]
+  variables:
+    # The client IDs whose values are refused.
+    - name: refused
+      expression: >-
+        !has(object.data) ? [] : object.data.filter(client, size(dyn(object.data[client])) == 0 ||
+        !dyn(object.data[client]).matches('^([A-Za-f][A-HQ-Xg-nw-z0-3][ABEFIJMNQRUVYZcdghklopstwx014589][A-Za-z0-9+/])*([A-Za-f][AQgw]==|[A-Za-f][A-HQ-Xg-nw-z0-3][AEIMQUYcgkosw048]=)?$'))
+  validations:
+    - expression: size(variables.refused) == 0
+      message: every value of gateway-api-keys must be a key, of ASCII characters and not empty
+      messageExpression: >-
+        'every value of gateway-api-keys must be a key, of ASCII characters and not empty; remove or replace all of these in one update: ' + variables.refused.join(', ')

@@ -1,0 +1,12 @@
+# For the namespace slm-ocr, where the overlays put the Secret.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: slm-ocr-gateway-api-keys
+spec:
+  policyName: slm-ocr-gateway-api-keys
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: slm-ocr

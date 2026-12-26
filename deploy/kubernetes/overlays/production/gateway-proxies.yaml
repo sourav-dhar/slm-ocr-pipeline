@@ -1,0 +1,17 @@
+# Two proxies, as the API has two replicas (C103), behind a load balancer
+# (C131). Every route through them needs an API key
+# (../../base/gateway/securitypolicy.yaml), and without the keys' Secret the
+# gateway serves none, so the API is not published without a key. Their resources
+# are Envoy Gateway's defaults: no production load is measured here.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: slm-ocr
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+      envoyService:
+        type: LoadBalancer

@@ -23,6 +23,8 @@ target/
 .env
 .env.*
 !.env.example
+# An API key of the gateway, as docs/kubernetes.md writes one to a file
+*.api-key
 
 # Notes that belong to one machine
 CLAUDE.local.md

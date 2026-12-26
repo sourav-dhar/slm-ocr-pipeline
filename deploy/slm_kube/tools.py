@@ -1,11 +1,13 @@
-"""The pinned ``kind`` and ``kubectl``, downloaded once into the user's cache and
-checked against their SHA-256s, and the release manifests of the platform."""
+"""The pinned ``kind``, ``kubectl`` and ``gitleaks``, downloaded once into the
+user's cache and checked against their SHA-256s, and the release manifests of the
+platform."""
 
 import hashlib
 import os
 import platform
 import shutil
 import stat
+import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -83,6 +85,30 @@ def kubectl() -> Path:
         pins.KUBECTL_SHA256[target],
         _program("kubectl", pins.KUBECTL_VERSION),
     )
+
+
+def gitleaks() -> Path:
+    """The pinned gitleaks, taken out of its release's archive."""
+    target = _target()
+    system, arch = target.split("-")
+    name = f"gitleaks_{pins.GITLEAKS_VERSION}_{system}_{arch.replace('amd64', 'x64')}"
+    archive = fetch(
+        "https://github.com/gitleaks/gitleaks/releases/download/"
+        f"v{pins.GITLEAKS_VERSION}/{name}.tar.gz",
+        pins.GITLEAKS_SHA256[target],
+        CACHE / "tools" / f"{name}.tar.gz",
+    )
+    program = _program("gitleaks", pins.GITLEAKS_VERSION)
+    if not program.is_file():
+        with tarfile.open(archive) as opened:
+            member = opened.extractfile("gitleaks")
+            if member is None:
+                raise RuntimeError(f"{archive} holds no gitleaks")
+            partial = program.with_suffix(".part")
+            partial.write_bytes(member.read())
+        partial.chmod(0o755)
+        partial.replace(program)
+    return program
 
 
 def find_kubectl() -> str | None:

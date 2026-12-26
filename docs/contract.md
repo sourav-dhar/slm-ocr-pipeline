@@ -139,6 +139,22 @@ For the `partial` and `failed` outcomes, start the stand-in worker with `--outco
 
 It works one job at a time, so with delays a job also waits behind those submitted before it. A job that it is working when it is stopped stays as it is until it expires, as nothing takes it back yet, and its stream entry, which stays after that, keeps counting towards the API's limit.
 
+## Through the gateway
+
+On the [kind cluster](kubernetes.md), the suite runs against the Kubernetes target through [its gateway](kubernetes.md#the-gateway), over TLS and with an [API key](kubernetes.md#api-keys). Forward a port to the proxies in one terminal:
+
+```console
+$ kubectl port-forward --namespace envoy-gateway-system "$(kubectl get service --namespace envoy-gateway-system --selector=gateway.envoyproxy.io/owning-gateway-name=slm-ocr --output name)" 8443:443
+```
+
+and run the suite in another, trusting the authority of `just kind-secrets` through `SSL_CERT_FILE` and sending the `contract` client's key in `SLM_OCR_CONTRACT_HEADERS`, so that it is on no command line:
+
+```console
+$ SLM_OCR_CONTRACT_HEADERS="Authorization: Bearer $(cat deploy/kubernetes/overlays/kind/secrets/contract.api-key)" SSL_CERT_FILE="$PWD/deploy/kubernetes/overlays/kind/secrets/gateway-ca.crt" just contract https://localhost:8443 --page-limit 500
+```
+
+The kind overlay's workers accept at most 10 pages, so the suite's PDF of 500 blank pages ends at once. The gateway answers 401 to a call with no valid key, before the API sees it, which is outside the contract. CI's `kubernetes-gateway` job runs the suite this way.
+
 ## The Modal target's application, locally
 
 The Modal **target** serves the contract from a Starlette application in [`targets/modal/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/targets/modal/src/slm_ocr_modal/target/), built in [milestone 6](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/plans/milestone-06-modal-target.md). It runs here without Modal: `just serve-modal-local` keeps its jobs in this process's memory, and delivers each to a **local delivery**, which runs the body of the target's `parse` function in this process, two jobs at a time. A job is parsed as on Modal, in the worker's [parse process](worker.md) and under its bounds, with the [simulator](simulator.md) as the engine. A document is first checked, by the [checker](api.md#document-checks) that the API runs, in a process of its own and with the same caps, at most two at once; like the API, the application [first checks a PDF built into it](api.md#the-check-at-startup) and does not start if that is not accepted.

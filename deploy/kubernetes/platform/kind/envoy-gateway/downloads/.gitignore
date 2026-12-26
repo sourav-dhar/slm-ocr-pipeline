@@ -1,0 +1,4 @@
+# Release manifests, downloaded by `just kind-up` and checked against the
+# SHA-256s in deploy/slm_kube/pins.py.
+*
+!.gitignore
