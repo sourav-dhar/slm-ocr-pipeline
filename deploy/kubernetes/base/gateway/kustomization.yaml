@@ -1,0 +1,10 @@
+# The gateway in front of the API (C131, C132 and C135): Envoy Gateway, which the
+# cluster must have installed, terminates TLS and routes the contract's jobs.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - gatewayclass.yaml
+  - gateway.yaml
+  - envoyproxy.yaml
+  - httproute.yaml
+  - clienttrafficpolicy.yaml

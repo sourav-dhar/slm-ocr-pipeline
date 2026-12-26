@@ -18,6 +18,7 @@ resources:
   - api-monitor.yaml
   - worker-monitor.yaml
   - engine-monitor.yaml
+  - gateway
 configMapGenerator:
   - name: valkey-config
     files:

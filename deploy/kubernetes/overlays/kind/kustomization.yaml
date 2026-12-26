@@ -52,6 +52,7 @@ patches:
   - path: engine-size.yaml
   - path: worker-scaling.yaml
   - path: engine-scaling.yaml
+  - path: gateway-proxies.yaml
   # Answers after 1.5 s, so that a job takes some seconds and scaling can be
   # seen (C96); under 2 s, which C101 asks of the engine's drain.
   - target:
@@ -131,6 +132,15 @@ secretGenerator:
   - name: worker-redis
     files:
       - url=secrets/worker-redis.url
+  # The gateway's certificate (C135). Named by the Gateway, whose references
+  # Kustomize does not rewrite, so without a hash.
+  - name: gateway-tls
+    type: kubernetes.io/tls
+    files:
+      - tls.crt=secrets/gateway-tls.crt
+      - tls.key=secrets/gateway-tls.key
+    options:
+      disableNameSuffixHash: true
   # Named by KEDA's TriggerAuthentication (9.5), so without a hash.
   - name: keda-redis
     files:

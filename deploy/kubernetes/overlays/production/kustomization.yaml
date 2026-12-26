@@ -59,6 +59,7 @@ patches:
   - path: engine-size.yaml
   - path: worker-scaling.yaml
   - path: engine-scaling.yaml
+  - path: gateway-proxies.yaml
   - path: valkey-size.yaml
     target:
       kind: StatefulSet

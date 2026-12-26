@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 
 from kind_support import restart_counts
-from slm_kube import kind_secrets, manifests, project_images, scaling, tools
+from render_support import require_kubectl
+from slm_kube import kind_secrets, manifests, project_images, scaling
 from slm_kube.manifests import Manifests
 
 OVERLAYS = Path(__file__).resolve().parents[1] / "kubernetes" / "overlays"
@@ -66,11 +67,7 @@ def rendered() -> dict[str, Manifests]:
     """Both overlays, after writing the kind overlay's ignored files with the
     code that ``just kind-secrets`` and ``just kind-deploy`` run. A tag that
     ``just kind-deploy`` wrote is kept, so that the cluster's stays."""
-    if tools.find_kubectl() is None:
-        message = "kubectl is not installed, so the overlays cannot be rendered"
-        if os.environ.get("SLM_OCR_REQUIRE_KUBECTL") == "1":
-            pytest.fail(f"{message} (SLM_OCR_REQUIRE_KUBECTL=1)", pytrace=False)
-        pytest.skip(message)
+    require_kubectl()
     kind_secrets.write(OVERLAYS / "kind" / "secrets")
     if not (project_images.DIRECTORY / "kustomization.yaml").is_file():
         project_images.write_tag("0123abc45678")

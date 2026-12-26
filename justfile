@@ -152,7 +152,8 @@ valkey:
 kind-up:
     uv run --locked --directory deploy python -m slm_kube up
 
-# Write the job store's passwords and users into files that git ignores
+# Write the job store's passwords and users and the gateway's certificate into
+# files that git ignores
 kind-secrets:
     uv run --locked --directory deploy python -m slm_kube secrets
 

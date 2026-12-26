@@ -125,8 +125,12 @@ def test_the_tests_jobs_two_shards_divide_the_tests_on_kind_between_them() -> No
     shards = {s["shard"]: s["select"] for s in job["strategy"]["matrix"]["include"]}
     scaling = shards["scaling"]
     # The one is all that the other is not, so that no test falls between them,
-    # and a new module's tests run in the first.
-    assert shards == {"workloads": f"not ({scaling})", "scaling": scaling}
+    # and a new module's tests run in the first; but the gateway's are in
+    # neither, having a job of their own.
+    assert shards == {
+        "workloads": f"not ({scaling}) and not test_kind_gateway",
+        "scaling": scaling,
+    }
     for module in scaling.split(" or "):
         assert (ROOT / "deploy" / "tests" / f"{module}.py").is_file(), module
     # Each shard reports though the other fails.

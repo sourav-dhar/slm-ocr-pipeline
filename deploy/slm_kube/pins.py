@@ -46,7 +46,14 @@ PROMETHEUS_OPERATOR = Manifest(
     sha256="c376a7be496538663958e2ac55ac726857f6b785384af9aa69f2bf4499b42be2",
     path="monitoring/downloads/prometheus-operator-v0.96.0.yaml",
 )
-MANIFESTS = (KEDA, PROMETHEUS_OPERATOR)
+ENVOY_GATEWAY = Manifest(
+    url=(
+        "https://github.com/envoyproxy/gateway/releases/download/v1.10.1/install.yaml"
+    ),
+    sha256="fee298f4b50aecf1e61a356ca89df7efa12b07e897ed1e1a86f57e9fbe0ffb70",
+    path="envoy-gateway/downloads/install-v1.10.1.yaml",
+)
+MANIFESTS = (KEDA, PROMETHEUS_OPERATOR, ENVOY_GATEWAY)
 
 # The local registry's image, CNCF Distribution (C109).
 REGISTRY_IMAGE = (

@@ -1,0 +1,21 @@
+# The proxies of the gateway (C131), which Envoy Gateway runs in its own
+# namespace. Their image is pinned by the digest Envoy Gateway v1.10.1 itself
+# defaults to; the overlays set their replicas and Service type. Of C104's
+# security context, Envoy Gateway sets all but a read-only root by default, and
+# runs both containers as the user 65532.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: slm-ocr
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        pod:
+          nodeSelector:
+            slm-ocr.dev/pool: cpu
+        container:
+          image: docker.io/envoyproxy/envoy:distroless-v1.40.2@sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
+          securityContext:
+            readOnlyRootFilesystem: true

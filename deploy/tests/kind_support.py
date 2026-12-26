@@ -184,7 +184,7 @@ def _running(*arguments: str) -> Generator[tuple[subprocess.Popen[str], Path]]:
 
 @contextmanager
 def port_forward(
-    resource: str, port: int, namespace: str = NAMESPACE
+    resource: str, port: int, namespace: str = NAMESPACE, *, scheme: str = "http"
 ) -> Generator[str]:
     """The base URL of a local port forwarded to ``port`` of ``resource``, as
     ``service/api`` or ``pod/api-…``, in ``namespace``, the stack's unless
@@ -195,7 +195,7 @@ def port_forward(
         def address() -> str | None:
             said = output.read_text(encoding="utf-8")
             if found := re.search(r"Forwarding from 127\.0\.0\.1:(\d+)", said):
-                return f"http://127.0.0.1:{found[1]}"
+                return f"{scheme}://127.0.0.1:{found[1]}"
             assert process.poll() is None, f"port-forward ended: {said}"
             return None
 

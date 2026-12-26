@@ -11,7 +11,6 @@ import contextlib
 import functools
 import json
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Generator, Iterator, Mapping
@@ -32,6 +31,7 @@ from kind_jobs import (
     logged,
     one_pod,
     pod_of,
+    run_contract_suite,
     seconds,
     submit,
     two_pages,
@@ -59,12 +59,11 @@ from kind_support import (
     wait_until,
 )
 from large_documents import blank_png
-from slm_kube import OVERLAYS, ROOT, cluster, manifests, registries, tools
+from slm_kube import OVERLAYS, cluster, manifests, registries, tools
 from slm_ocr_contract.suite.documents import MULTIPART, document_part, multipart
 
 pytestmark = pytest.mark.kubernetes
 
-SUITE = ROOT / "contract-suite" / "src" / "slm_ocr_contract" / "suite"
 # The UID each program runs as (C104).
 USERS = {"api": 10001, "worker": 10001, "engine": 65532, "valkey": 999}
 
@@ -122,29 +121,7 @@ def test_the_contract_suite_passes_against_the_api_in_the_cluster() -> None:
     worker = one_pod("worker")
     with port_forward("service/api", 8080) as url:
         began = time.monotonic()
-        ran = subprocess.run(  # noqa: S603 - this interpreter, on the suite
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                str(SUITE),
-                "--no-cov",
-                "-p",
-                "no:cacheprovider",
-                f"--base-url={url}",
-                "--expect-outcome=succeeded",
-                "--page-limit=500",
-                "--require-unfinished",
-                "--poll-interval=0.5",
-            ],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            timeout=900,
-            check=False,
-        )
-    print(ran.stdout[-20_000:])
-    assert ran.returncode == 0, ran.stderr
+        run_contract_suite(url)
     wait_until("the worker to finish the suite's jobs", drained, 600)
     print(f"the suite, and its jobs, took {time.monotonic() - began:.0f} s")
     assert unfinished() == (0, 0)

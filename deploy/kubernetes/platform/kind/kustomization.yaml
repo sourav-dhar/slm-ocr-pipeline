@@ -1,8 +1,9 @@
 # What the kind cluster runs beneath the stack (C94): KEDA, the Prometheus
-# Operator and one Prometheus. `just kind-up` downloads their release manifests,
-# checks them, and applies this.
+# Operator, one Prometheus and Envoy Gateway (C131). `just kind-up` downloads
+# their release manifests, checks them, and applies this.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - keda
   - monitoring
+  - envoy-gateway

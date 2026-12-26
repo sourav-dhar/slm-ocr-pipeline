@@ -1,0 +1,23 @@
+# One HTTPS listener and no plain-HTTP one, so that a key is never sent to the
+# gateway in clear (C135). The certificate is in the Secret gateway-tls, which
+# the kind overlay generates and a production cluster's operator provides.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: slm-ocr
+spec:
+  gatewayClassName: slm-ocr
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: slm-ocr
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: gateway-tls
