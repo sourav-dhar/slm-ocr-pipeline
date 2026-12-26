@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
@@ -32,6 +32,7 @@ from kind_jobs import (
     logged,
     one_pod,
     pod_of,
+    repeated_pages,
     seconds,
     submit,
     two_pages,
@@ -41,7 +42,7 @@ from kind_support import (
     apply,
     assert_no_program_was_refused,
     engine_client,
-    engine_waiting,
+    engine_requests,
     following,
     get,
     in_pod,
@@ -54,6 +55,7 @@ from kind_support import (
     reset_refusals,
     sampling,
     scale,
+    slow_engine,
     unfinished,
     valkey_cli,
     wait_until,
@@ -680,62 +682,141 @@ def test_over_its_memory_limit_the_api_loses_its_checker_alone() -> None:
 
 
 # The engine's drain (C101), which a scale-down, a rollout and a node's drain all
-# need: a removed engine finishes what it has. The engines keep the kind overlay's
-# answers of 1.5 s: C101 counts on answers under 2 s, so that a request resent
-# to the draining engine over a kept connection finds it gone (docs/kubernetes.md,
-# "Scaling on the engine's queue").
+# need: a removed engine finishes what it has, and what the workers send it
+# meanwhile reaches the other (docs/kubernetes.md, "Scaling on the engine's
+# queue").
 
 _SIGTERM = "Shutdown signal received"
 _DRAINING = "Waiting for all in-flight requests to finish"
 _DRAINED = "HTTP server stopped"
 
 
+def _queue_at_sigterm(
+    engine: httpx.Client, log: Callable[[], str]
+) -> tuple[float, float]:
+    """The requests waiting and running at the engine at the last reading before
+    it was told to stop, or at none if it was never read."""
+    last = (0.0, 0.0)
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        reading = engine_requests(engine)
+        if reading is None or _SIGTERM in log():
+            break
+        last = reading
+        time.sleep(0.2)
+    return last
+
+
+# Temporary, to take five samples in the pull request's CI: reverted before merge.
+@pytest.mark.parametrize("sample", range(1, 6))
 @pytest.mark.usefixtures("two_workers")
-def test_an_engine_removed_while_requests_run_on_both_drains_and_no_job_is_lost() -> (
-    None
-):
-    scale("deployment/engine", 2)
-    try:
-        engines = [p["metadata"]["name"] for p in pods("engine")]
-        with api_client() as client, contextlib.ExitStack() as follows:
-            # A port forwarded to each engine, held while the test asks it.
-            forwards = {
-                name: follows.enter_context(engine_client(name)) for name in engines
-            }
-            logs = {
-                name: follows.enter_context(following("logs", "--follow", name, IN))
-                for name in engines
-            }
-            jobs = [submit(client, four_pages()) for _ in range(4)]
+def test_an_engine_removed_with_a_deep_queue_drains_and_no_job_is_lost(
+    sample: int,
+) -> None:
+    print(f"sample {sample}")
+    # A worker keeps fewer requests in flight than its job has, so it goes on
+    # sending while the removed engine drains, over the connections that engine's
+    # answers have just left idle. Each attempt has connections of its own, so only
+    # the two jobs running when the engine is removed can send to it, and its queue
+    # stays deep only while they have requests left to send. Each is of 10 pages,
+    # the most the kind workers take (SLM_OCR_MAX_PAGES), so 50 requests: with 10
+    # in flight each and 1.6 answers a second between them, neither runs short for
+    # about 50 s (calculated), against the few seconds from choosing the engine to
+    # its SIGTERM, 5 of them its preStop. At most 20 requests then wait or run at
+    # the removed engine, which answers them in at most 25 s, inside its 30 s drain.
+    environment = {
+        "SLM_OCR_CONCURRENCY": "10",
+        # A result of these jobs is about 4 MB, over the overlay's 2 MiB.
+        "WORKER_MAX_RESULT_BYTES": str(8 * 1024 * 1024),
+    }
+    with _patched("worker", environment=environment):
+        try:
+            scale("deployment/engine", 2)
+            engines = [p["metadata"]["name"] for p in pods("engine")]
+            with api_client() as client, contextlib.ExitStack() as follows:
+                # A port forwarded to each engine, held while the test asks it.
+                forwards = {
+                    name: follows.enter_context(engine_client(name)) for name in engines
+                }
+                logs = {
+                    name: follows.enter_context(following("logs", "--follow", name, IN))
+                    for name in engines
+                }
+                for forward in forwards.values():
+                    # So that the drain takes many times the resends' own waits.
+                    slow_engine(forward, "2500ms")
+                jobs = [submit(client, repeated_pages(5)) for _ in range(2)]
+                # The most read waiting at each engine, and the readings that
+                # failed, to say what was seen if no queue gets deep.
+                highest = dict.fromkeys(engines, 0.0)
+                unread = dict.fromkeys(engines, 0)
 
-            def both_busy() -> bool | None:
-                # A request waits only while the engine runs the two it takes, so
-                # then both have requests running.
-                waiting = [engine_waiting(f) for f in forwards.values()]
-                return True if min(waiting) > 0 else None
+                def deepest() -> str | None:
+                    waiting: dict[str, float] = {}
+                    for name, forward in forwards.items():
+                        queue = engine_requests(forward)
+                        if queue is None:
+                            unread[name] += 1
+                            continue
+                        waiting[name] = queue[0]
+                        highest[name] = max(highest[name], queue[0])
+                    if len(waiting) < 2 or min(waiting.values()) == 0:
+                        return None
+                    name = max(waiting, key=lambda n: waiting[n])
+                    return name if waiting[name] >= 8 else None
 
-            wait_until("requests waiting at both engines", both_busy, 120, 0.5)
-            kubectl("scale", "deployment/engine", IN, "--replicas=1")
+                try:
+                    removed = wait_until("a deep queue", deepest, 120, 0.5)
+                except TimeoutError:
+                    records = [client.get(f"/v1/jobs/{job}").json() for job in jobs]
+                    pytest.fail(
+                        "precondition not reached: in 120 s neither engine had 8 "
+                        "requests waiting while the other had some. The most read "
+                        f"waiting at each: {highest}; readings that failed: {unread}. "
+                        f"The jobs: {records}"
+                    )
+                chosen = time.monotonic()
+                # The one with the deeper queue is the one to go.
+                cost = "controller.kubernetes.io/pod-deletion-cost=-1000"
+                kubectl("annotate", "pod", removed, IN, cost)
+                kubectl("scale", "deployment/engine", IN, "--replicas=1")
+                waiting, running = _queue_at_sigterm(forwards[removed], logs[removed])
+                print(
+                    f"told to stop with {waiting:g} waiting and {running:g} running, "
+                    f"{time.monotonic() - chosen:.0f} s after it was chosen"
+                )
+                wait_until(
+                    "the removed engine to be gone", lambda: _is_gone(removed), 90
+                )
+                logs[removed].to_its_end()
+                # The drain is over, so the rest of the jobs need not be slow.
+                [kept] = [f for name, f in forwards.items() if name != removed]
+                slow_engine(kept, "0s")
+                ended = [finished_job(client, job_id, 400) for job_id in jobs]
 
-            def removed_one() -> str | None:
-                left = [p["metadata"]["name"] for p in pods("engine")]
-                gone = [name for name in engines if name not in left]
-                return gone[0] if gone else None
-
-            removed = wait_until("one engine to be removed", removed_one, 60, 0.5)
-            wait_until("the removed engine to be gone", lambda: _is_gone(removed), 90)
-            logs[removed].to_its_end()
-            ended = [finished_job(client, job_id, 400) for job_id in jobs]
-
-        assert [job["status"] for job in ended] == ["succeeded"] * len(jobs), ended
-        log = logs[removed]()
-        for line in log.splitlines():
-            if any(said in line for said in (_SIGTERM, _DRAINING, _DRAINED, "Drain")):
-                print(line)
-        # Told to stop, it waited for its requests and then closed its server,
-        # within its 30 s.
-        for line in (_SIGTERM, _DRAINING, _DRAINED):
-            assert line in log, line
-        assert "Drain timed out" not in log
-    finally:
-        scale("deployment/engine", 1)
+            outcomes = [job["status"] for job in ended]
+            print(f"the jobs ended {outcomes}")
+            log = logs[removed]()
+            for line in log.splitlines():
+                if any(w in line for w in (_SIGTERM, _DRAINING, _DRAINED, "Drain")):
+                    print(line)
+            # The jobs first: one that did not succeed is a defect, however deep
+            # the queue was.
+            assert outcomes == ["succeeded"] * len(jobs), ended
+            # Far more than one answer's time covers: two at once, and more than
+            # four waiting, take over 7 s, longer than the resends' usual waits.
+            # The gauge of those running can be wrong (docs/simulator.md).
+            assert waiting > 4, (
+                f"precondition not reached: {waiting:g} requests waited at the removed "
+                "engine when it was told to stop, and more than 4 are needed. Every "
+                "job succeeded, but this run shows nothing about a deep queue."
+            )
+            # Told to stop, it waited for its requests and then closed its server,
+            # within its 30 s.
+            for line in (_SIGTERM, _DRAINING, _DRAINED):
+                assert line in log, line
+            assert "Drain timed out" not in log
+        finally:
+            # New pods, at the overlay's own latency.
+            scale("deployment/engine", 0)
+            scale("deployment/engine", 1)

@@ -8,6 +8,13 @@ A request is sent again after a connection error or a 429, 502, 503 or 504, as
 ``RetryPolicy`` says, and within ``Timeouts.overall``. Nothing else is retried.
 Every answer and every error says how many times the request was sent.
 
+The simulator, while it drains as an engine being removed does, answers 503 and
+can keep the connection open. So a connection that answered 503 is closed, and a
+request that is sent again goes over a new connection, which an address with
+several engines behind it can give to another. That leaves a draining engine only
+if it answers 503 or breaks the connection. A real vLLM, read from its source and
+not run, does neither, and its answers are not sent again (issue #212).
+
 One redirect is followed: a 303 whose ``Location`` has the scheme, host and port
 that were asked, so that nothing is sent anywhere else. Modal answers a request
 still running after 150 s with one, to fetch the answer by. It is followed with a
@@ -17,6 +24,7 @@ generation, is not sent twice. It does not count as sending the request again.
 
 import asyncio
 import base64
+import functools
 import random as random_module
 import re
 import ssl
@@ -36,7 +44,8 @@ _COMPLETIONS = "/v1/chat/completions"
 # vLLM and SGLang answer this once they serve, and so does the simulator.
 _HEALTH = "/health"
 
-_RETRIED_STATUSES = frozenset({429, 502, 503, 504})
+_UNAVAILABLE = 503
+_RETRIED_STATUSES = frozenset({429, 502, _UNAVAILABLE, 504})
 
 # The most redirects one call, or one readiness question, follows: with Modal's
 # one every 150 s, about 50 minutes (C61).
@@ -189,6 +198,11 @@ class RetryPolicy:
     all of it. The step is ``initial_backoff`` seconds after the first attempt
     and doubles after each, up to ``max_backoff``. An engine that names a wait in
     ``Retry-After`` gets that wait instead.
+
+    After a 503 the last attempt waits longer if it has to, until ``drain``
+    seconds after the first 503: an engine that is draining answers 503 until it
+    has finished what it had. If the overall timeout leaves no time for that, the
+    wait is the usual one.
     """
 
     max_attempts: int = 4
@@ -196,6 +210,9 @@ class RetryPolicy:
 
     initial_backoff: float = 1.0
     max_backoff: float = 30.0
+
+    drain: float = 30.0
+    """The longest an engine drains for, as the Kubernetes target's does."""
 
     def __post_init__(self) -> None:
         if self.max_attempts < 1:
@@ -381,7 +398,8 @@ class EngineClient:
         self._sleep = sleep
         self._random = random
         self._clock = clock
-        self._http = httpx.AsyncClient(
+        client = functools.partial(
+            httpx.AsyncClient,
             base_url=base_url,
             headers=headers,
             transport=transport,
@@ -394,15 +412,23 @@ class EngineClient:
                 # `overall` bounds the wait for a free connection.
                 pool=None,
             ),
-            # How many requests run at once is the caller's choice.
-            limits=httpx.Limits(max_connections=None, max_keepalive_connections=20),
             # Documents go to `base_url` and nowhere else, so no proxy is taken
             # from the environment.
             trust_env=False,
         )
+        # How many requests run at once is the caller's choice.
+        self._http = client(
+            limits=httpx.Limits(max_connections=None, max_keepalive_connections=20)
+        )
+        # A request that is sent again keeps no connection, so it goes over a new
+        # one: the others kept may lead to the engine that just failed it.
+        self._resending = client(
+            limits=httpx.Limits(max_connections=None, max_keepalive_connections=0)
+        )
 
     async def aclose(self) -> None:
         await self._http.aclose()
+        await self._resending.aclose()
 
     async def __aenter__(self) -> Self:
         return self
@@ -528,17 +554,28 @@ class EngineClient:
         *,
         attempts: int,
         content: Mapping[str, object] | None = None,
+        resend: bool = False,
     ) -> httpx.Response:
-        """The engine's response to one request, sent once.
+        """The engine's response to one request, sent once. A ``resend`` goes
+        over a new connection.
 
         A ``Location`` that is not a URL is an ``EngineError``, which is not
         retried: that would send the request again.
         """
         # Built outside the `try`: what fails here is the client's own URL or
         # body, not the engine's answer.
-        request = self._http.build_request(method, url, json=content)
+        http = self._resending if resend else self._http
+        request = http.build_request(method, url, json=content)
         try:
-            return await self._http.send(request)
+            response = await http.send(request, stream=True)
+            try:
+                # A 503's body is left unread, which closes its connection: an
+                # engine that is draining answers 503 and keeps it open.
+                if response.status_code != _UNAVAILABLE:
+                    await response.aread()
+            finally:
+                await response.aclose()
+            return response
         except (httpx.RemoteProtocolError, httpx.InvalidURL, UnicodeError) as error:
             if not _unreadable_redirect(error):
                 raise
@@ -567,13 +604,19 @@ class EngineClient:
         started = self._clock()
         method, url, content = "POST", httpx.URL(_COMPLETIONS), body
         redirects = 0
+        # When an engine that has answered 503 has finished draining.
+        drained: float | None = None
         sent.attempts += 1
         while True:
             attempts = sent.attempts
             status, wait, cause = None, None, None
             try:
                 response = await self._exchange(
-                    method, url, attempts=attempts, content=content
+                    method,
+                    url,
+                    attempts=attempts,
+                    content=content,
+                    resend=attempts > 1,
                 )
             except _CONNECTION_ERRORS as error:
                 failure, cause = type(error).__name__, error
@@ -603,15 +646,23 @@ class EngineClient:
                 if status not in _RETRIED_STATUSES:
                     raise EngineRejectedError(status, response.text, attempts=attempts)
                 failure, wait = f"status {status}", _retry_after(response)
+                if status == _UNAVAILABLE and drained is None:
+                    drained = self._clock() + self._retry.drain
 
             unavailable = f"the engine was unavailable: {failure}, attempt {attempts}"
             if attempts >= self._retry.max_attempts:
                 raise EngineUnavailableError(
                     unavailable, attempts=attempts, status=status
                 ) from cause
+            left = self._timeouts.overall - (self._clock() - started)
             if wait is None:
                 wait = self._retry.backoff(attempts, self._random())
-            if self._clock() - started + wait >= self._timeouts.overall:
+                last = attempts + 1 == self._retry.max_attempts
+                if last and drained is not None:
+                    draining = drained - self._clock()
+                    if wait < draining < left:
+                        wait = draining
+            if wait >= left:
                 raise EngineUnavailableError(
                     f"{unavailable}; the overall timeout of "
                     f"{self._timeouts.overall:g} s leaves no time for another",

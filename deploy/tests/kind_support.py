@@ -372,12 +372,29 @@ def engine_client(pod_name: str) -> Generator[httpx.Client]:
         yield client
 
 
-def engine_waiting(engine: httpx.Client) -> float:
-    """The requests waiting at one engine, read from the pod itself."""
-    response = engine.get("/metrics")
-    assert response.status_code == 200, response.text
-    return sum(
-        float(line.rsplit(" ", 1)[1])
-        for line in response.text.splitlines()
-        if line.startswith("vllm:num_requests_waiting{")
+def engine_requests(engine: httpx.Client) -> tuple[float, float] | None:
+    """The requests waiting and running at one engine, read from the pod itself,
+    or ``None`` if it cannot be read, as once it is told to stop."""
+    try:
+        response = engine.get("/metrics")
+    except httpx.HTTPError:
+        return None
+    if response.status_code != 200:
+        return None
+    waiting, running = (
+        sum(
+            float(line.rsplit(" ", 1)[1])
+            for line in response.text.splitlines()
+            if line.startswith(f"vllm:num_requests_{state}{{")
+        )
+        for state in ("waiting", "running")
     )
+    return waiting, running
+
+
+def slow_engine(engine: httpx.Client, time_to_first_token: str) -> None:
+    """Delay the first token of the engine's later answers, by ``2s`` for
+    example, until its pod goes."""
+    latencies = {"time-to-first-token": time_to_first_token}
+    response = engine.post("/admin/config", json={"latencies": latencies})
+    assert response.status_code == 200, response.text

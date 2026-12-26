@@ -53,7 +53,7 @@ patches:
   - path: worker-scaling.yaml
   - path: engine-scaling.yaml
   # Answers after 1.5 s, so that a job takes some seconds and scaling can be
-  # seen (C96); under 2 s, which C101 asks of the engine's drain.
+  # seen (C96).
   - target:
       kind: Deployment
       name: engine

@@ -392,7 +392,8 @@ async def test_an_engine_that_cannot_be_reached_is_unavailable() -> None:
 async def test_the_wait_doubles_up_to_a_limit_with_jitter(
     random: float, delays: list[float]
 ) -> None:
-    engine, time = ScriptedEngine(error(503)), FakeTime()
+    # Not a 503, after which the last wait is stretched to cover a drain.
+    engine, time = ScriptedEngine(error(429)), FakeTime()
     retry = RetryPolicy(max_attempts=7, initial_backoff=1.0, max_backoff=10.0)
 
     async with client_for(engine, time, retry, random=random) as client:
@@ -468,6 +469,56 @@ async def test_a_redirect_is_not_followed() -> None:
             await read_page(client)
 
     assert len(engine.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("random", "waits"), [(1.0, [1.0, 2.0, 27.0]), (0.0, [0.5, 1.0, 28.5])]
+)
+async def test_the_last_resend_after_a_503_waits_for_the_drain_to_end(
+    random: float, waits: list[float]
+) -> None:
+    # An engine drains for up to 30 s, answering 503 all the while.
+    engine, time = ScriptedEngine(error(503)), FakeTime()
+
+    async with client_for(engine, time, random=random) as client:
+        with pytest.raises(EngineUnavailableError):
+            await read_page(client)
+
+    assert time.sleeps == waits
+
+
+async def test_the_drain_is_counted_from_the_first_503() -> None:
+    refused = httpx.ConnectError("refused")
+    engine, time = ScriptedEngine(refused, error(503), refused), FakeTime()
+
+    async with client_for(engine, time) as client:
+        with pytest.raises(EngineUnavailableError):
+            await read_page(client)
+
+    # The 503 came 1 s in, so the last resend goes out 31 s in.
+    assert time.sleeps == [1.0, 2.0, 28.0]
+
+
+async def test_a_drain_that_cannot_be_waited_out_leaves_the_usual_waits() -> None:
+    engine, time = ScriptedEngine(error(503)), FakeTime()
+
+    async with client_for(engine, time, timeouts=Timeouts(overall=30)) as client:
+        with pytest.raises(EngineUnavailableError) as raised:
+            await read_page(client)
+
+    assert time.sleeps == [1.0, 2.0, 4.0]
+    assert raised.value.attempts == 4
+
+
+async def test_a_wait_the_engine_asks_for_is_not_stretched_to_the_drain() -> None:
+    engine = ScriptedEngine(error(503, **{"Retry-After": "1"}))
+    time = FakeTime()
+
+    async with client_for(engine, time) as client:
+        with pytest.raises(EngineUnavailableError):
+            await read_page(client)
+
+    assert time.sleeps == [1.0, 1.0, 1.0]
 
 
 async def test_a_wait_longer_than_the_overall_timeout_leaves_is_not_started() -> None:

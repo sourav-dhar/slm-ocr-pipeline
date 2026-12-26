@@ -66,9 +66,15 @@ def four_pages() -> bytes:
     """The two pages of text twice: 20 requests to the slowed engine, which takes
     two at once, so 15 s or more, and a result of about 1.6 MiB, within the 2 MiB
     that the kind workers keep (the simulator echoes each image back)."""
+    return repeated_pages(2)
+
+
+def repeated_pages(times: int) -> bytes:
+    """The two pages of text ``times`` over, each time 10 requests and about
+    0.8 MiB of result."""
     pages = PdfReader(BytesIO(two_pages())).pages
     writer = PdfWriter()
-    for _ in range(2):
+    for _ in range(times):
         for page in pages:
             writer.add_page(page)
     written = BytesIO()
