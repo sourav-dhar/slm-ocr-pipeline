@@ -29,6 +29,18 @@ CACHE_MOUNT = "/cache"
 
 CACHE_VOLUME_NAME = "slm-ocr-engine-cache"
 
+NO_TELEMETRY: Mapping[str, str] = MappingProxyType(
+    {
+        "VLLM_NO_USAGE_STATS": "1",
+        "DO_NOT_TRACK": "1",
+        "HF_HUB_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "ORT_DISABLE_TELEMETRY": "1",
+    }
+)
+"""The variables every image of the project's apps sets: no telemetry, and no
+call to the Hub (C58)."""
+
 
 @dataclass(frozen=True)
 class EngineImage:
@@ -63,10 +75,10 @@ SGLANG = EngineImage(
 
 @dataclass(frozen=True)
 class Container:
-    """What an engine's function on Modal is given (C54 to C56). Times are in
+    """What a function on Modal is given (C54 to C56, C172). Times are in
     seconds and memory in MiB."""
 
-    gpu: str
+    gpu: str | None
     cpu: tuple[float, float]
     """The request and the limit, in physical cores."""
 
@@ -82,9 +94,9 @@ class Container:
     timeout: int
     """The longest one request takes."""
 
-    startup_timeout: int
-    """The longest the engine's port is waited for, on a first start with an
-    empty compile cache."""
+    startup_timeout: int | None
+    """The longest the container's port is waited for, for an engine on a first
+    start with an empty compile cache; ``None`` for a function without one."""
 
     max_inputs: int
     requires_proxy_auth: bool
@@ -140,13 +152,7 @@ class EngineSpec:
     def environment(self) -> Mapping[str, str]:
         """The variables the image sets (C58), and where the engine keeps what
         it compiles: a directory of its own on the compile-cache Volume (C60)."""
-        variables = {
-            "VLLM_NO_USAGE_STATS": "1",
-            "DO_NOT_TRACK": "1",
-            "HF_HUB_OFFLINE": "1",
-            "HF_HUB_DISABLE_TELEMETRY": "1",
-            "ORT_DISABLE_TELEMETRY": "1",
-        }
+        variables = dict(NO_TELEMETRY)
         cache = f"{CACHE_MOUNT}/{self.name}"
         if self.software == "vllm":
             variables["VLLM_CACHE_ROOT"] = cache

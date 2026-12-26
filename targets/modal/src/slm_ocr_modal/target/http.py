@@ -31,6 +31,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from slm_ocr_modal.target.backstop import current_record
 from slm_ocr_modal.target.checker import Checker, NoVerdictError, RefusalCode
 from slm_ocr_modal.target.delivery import Delivery
 from slm_ocr_modal.target.jobs import JobRecord, JobStatus
@@ -55,9 +56,6 @@ _JOB_ID = re.compile(r"[A-Za-z0-9_-]+")
 # The names RFC 9110 gives 413 and 422, which the contract's examples and the API
 # use. Python 3.12 has the older ones.
 _TITLES = {413: "Content Too Large", 422: "Unprocessable Content"}
-# What the client of a job reads when its call ended and recorded nothing.
-_NOT_RECORDED = "The job ended without an outcome. Submit the document again."
-
 # What a refusal of the checker's is answered with. The details are fixed, so
 # that nothing of a document reaches an answer.
 _REFUSALS: dict[RefusalCode, tuple[int, str]] = {
@@ -335,34 +333,12 @@ class _Target:
         job_id: str = request.path_params["job_id"]
         if not _JOB_ID.fullmatch(job_id):
             raise _job_not_found()
-        record = await asyncio.to_thread(self._current, job_id)
+        record = await asyncio.to_thread(
+            current_record, self._store, self._delivery, job_id
+        )
         if record is None:
             raise _job_not_found()
         return job_id, record
-
-    def _current(self, job_id: str) -> JobRecord | None:
-        """The job's record, ended first if its call has ended without recording
-        an outcome (C188)."""
-        record = self._store.read(job_id)
-        if record is None or record.status.finished:
-            return record
-        # An ending is claimed only for a call that was seen to have ended.
-        if self._store.read_ending(job_id) is None:
-            call_id = self._store.read_call(job_id)
-            if call_id is None or not self._ended(job_id, call_id):
-                return record
-        return self._store.claim_ending(job_id, _NOT_RECORDED)
-
-    def _ended(self, job_id: str, call_id: str) -> bool:
-        try:
-            return self._delivery.call_ended(call_id)
-        except Exception as error:
-            # The job is never ended for want of an answer.
-            _logger.warning(
-                "the job's call could not be asked about",
-                extra={"job_id": job_id, "error": _causes(error)},
-            )
-            return False
 
 
 def _problem(
@@ -445,6 +421,13 @@ class _Contained:
             await _internal_error()(scope, receive, send)
 
 
+async def _run_logged(work: Callable[[], None]) -> None:
+    try:
+        await asyncio.to_thread(work)
+    except Exception as error:
+        _logger.warning("the work at the start failed", extra={"error": _causes(error)})
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -456,10 +439,14 @@ def create_app(
     *,
     checker: Checker | None = None,
     clock: Callable[[], datetime] = _now,
+    on_start: Callable[[], None] | None = None,
 ) -> Starlette:
     """The application, over ``store`` and ``delivery``. ``checker`` is the one
     that ``settings`` describes, unless another is given. The application does
-    not start with a checker that cannot work, as the API does not."""
+    not start with a checker that cannot work, as the API does not.
+
+    ``on_start`` runs in a thread once the application starts, while it already
+    serves; a failure of it is logged and stops nothing."""
     # It logs what it cannot read of a body, a byte at a time.
     logging.getLogger("python_multipart").setLevel(logging.ERROR)
     checker = checker or Checker(page_limit=settings.page_limit)
@@ -472,7 +459,10 @@ def create_app(
         except NoVerdictError as error:
             _logger.error("the checker does not work: %s", error)
             raise
+        task = asyncio.create_task(_run_logged(on_start)) if on_start else None
         yield
+        if task is not None:
+            await task
 
     app = Starlette(
         lifespan=lifespan,

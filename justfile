@@ -137,6 +137,23 @@ image-sizes:
 image-check-cost:
     @uv run --locked python scripts/images.py check-cost
 
+# The Modal target's two images are built by Modal; these build them with Docker
+# from the same steps, without Modal (docs/modal.md).
+
+# Build the Modal target's images for this machine (needs Docker and just
+# fetch-models); none is pushed
+modal-images:
+    @uv run --locked python scripts/modal_images.py build
+
+# Check the images `just modal-images` built: the checker, the parse process's
+# check, the simulator and what it is built from
+test-modal-images $SLM_OCR_TEST_MODAL_IMAGES="1":
+    uv run --locked pytest deploy/tests/test_modal_images.py --no-cov
+
+# Write the third-party packages of the Modal target's image from uv.lock
+modal-target-requirements:
+    @uv run --locked python scripts/modal_images.py requirements
+
 # Run the engine simulator in the foreground (needs Docker)
 sim:
     docker compose up

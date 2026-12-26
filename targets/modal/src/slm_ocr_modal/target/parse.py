@@ -19,7 +19,7 @@ from slm_ocr.engine import EngineClient, EngineError
 from slm_ocr.pipeline.report import ParseReport
 from slm_ocr.pipeline.settings import HEADERS_VARIABLE, VARIABLES, SettingsError
 from slm_ocr_modal.target.jobs import JobRecord, JobStatus
-from slm_ocr_modal.target.settings import Settings
+from slm_ocr_modal.target.settings import EXTRA_HEADERS_VARIABLE, Settings
 from slm_ocr_modal.target.store import Store
 from slm_ocr_worker.config import Config, load_config
 from slm_ocr_worker.loop import DOCUMENT_EXPIRED
@@ -85,9 +85,6 @@ class Engine(Protocol):
 
 
 logger = logging.getLogger("slm_ocr_modal.target.parse")
-
-# A test-only header for the engine, set by the session (C176).
-EXTRA_HEADERS_VARIABLE = "SLM_OCR_TARGET_EXTRA_ENGINE_HEADERS"
 
 # What the parse process gets of its container's environment, and no other
 # variable (C179): no ``MODAL_*`` and no ``SLM_OCR_TARGET_*`` one.

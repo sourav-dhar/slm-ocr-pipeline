@@ -12,7 +12,7 @@ so one body serves whichever app it was added to, such as the Modal target's.
 import os
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 import modal
 
@@ -27,6 +27,9 @@ when a container starts."""
 
 Body = Callable[[], None]
 
+BuiltFunction = modal.Function[..., Any, Any]
+"""A function of an app, whose own parameters the client's types leave open."""
+
 
 class _Images(Protocol):
     """What is used of ``modal.Image``, whose own types are incomplete."""
@@ -38,7 +41,7 @@ class _Decorators(Protocol):
     """What is used of ``modal`` itself, likewise."""
 
     def web_server(
-        self, port: int, *, startup_timeout: float, requires_proxy_auth: bool
+        self, port: int, *, startup_timeout: float | None, requires_proxy_auth: bool
     ) -> Callable[[Body], Body]: ...
 
 
@@ -73,8 +76,11 @@ def image(spec: EngineSpec) -> modal.Image:
     return registry.entrypoint([]).env(dict(spec.environment))
 
 
-def add_engine(app: modal.App, spec: EngineSpec) -> None:
-    """Add to ``app`` the function that serves ``spec``, behind Modal's proxy.
+def add_engine(
+    app: modal.App, spec: EngineSpec, *, env: Mapping[str, str] | None = None
+) -> BuiltFunction:
+    """Add to ``app`` the function that serves ``spec``, behind Modal's proxy,
+    with ``env`` in its environment beside the image's, and answer it.
 
     Sets ``MODAL_IMAGE_BUILDER_VERSION`` to ``IMAGE_BUILDER_VERSION`` for the
     whole process, and leaves it set: Modal reads it when it builds an image,
@@ -95,8 +101,9 @@ def add_engine(app: modal.App, spec: EngineSpec) -> None:
             requires_proxy_auth=container.requires_proxy_auth,
         )(BODIES[spec.name])
     )
-    app.function(
+    function = app.function(
         name=engines.FUNCTION_NAME,
+        env=None if env is None else dict(env),
         image=image(spec),
         gpu=container.gpu,
         cpu=container.cpu,
@@ -111,6 +118,7 @@ def add_engine(app: modal.App, spec: EngineSpec) -> None:
             engines.CACHE_MOUNT: cache_volume,
         },
     )(serve)
+    return cast("BuiltFunction", function)
 
 
 def engine_app(spec: EngineSpec) -> modal.App:

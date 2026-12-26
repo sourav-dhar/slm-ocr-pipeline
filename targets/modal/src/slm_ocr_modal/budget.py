@@ -31,6 +31,7 @@ from filelock import FileLock, Timeout
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from slm_ocr_modal import engines
+from slm_ocr_modal.apps import target
 
 # A billing read and a write are all that happens under the lock.
 LOCK_TIMEOUT_SECONDS = 120
@@ -109,18 +110,31 @@ class FunctionResources:
     """In seconds."""
 
 
-def engine_resources(spec: engines.EngineSpec) -> FunctionResources:
-    """What the function that serves ``spec`` may use: each limit of the
-    container its app is built from, so that none is copied by hand."""
-    container = spec.container
+def container_resources(name: str, container: engines.Container) -> FunctionResources:
+    """What the function ``name``, built from ``container``, may use: each limit
+    of what it is built from, so that none is copied by hand."""
     return FunctionResources(
-        name=engines.FUNCTION_NAME,
+        name=name,
         gpu=container.gpu,
         cpu_limit=container.cpu[1],
         memory_limit_mib=container.memory_mib[1],
         max_containers=container.max_containers,
         scaledown_window=container.scaledown_window,
     )
+
+
+def engine_resources(spec: engines.EngineSpec) -> FunctionResources:
+    """What the function that serves ``spec`` may use."""
+    return container_resources(engines.FUNCTION_NAME, spec.container)
+
+
+def target_resources(engine: str) -> list[FunctionResources]:
+    """What each function of the Modal target's app, built with ``engine``, may
+    use."""
+    return [
+        container_resources(name, container)
+        for name, container in target.containers(engine).items()
+    ]
 
 
 def session_ceiling(

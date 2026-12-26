@@ -10,6 +10,12 @@ PAGE_LIMIT_VARIABLE = "SLM_OCR_TARGET_PAGE_LIMIT"
 MAX_UNFINISHED_VARIABLE = "SLM_OCR_TARGET_MAX_UNFINISHED"
 # The session's deadline (C181), as an RFC 3339 time.
 STOP_AT_VARIABLE = "SLM_OCR_TARGET_STOP_AT"
+# The session's Dict, which holds its jobs (C174).
+JOBS_DICT_VARIABLE = "SLM_OCR_TARGET_JOBS_DICT"
+# The engine the app is built with (C172).
+ENGINE_VARIABLE = "SLM_OCR_TARGET_ENGINE"
+# A test-only header for the engine, set by the session (C176).
+EXTRA_HEADERS_VARIABLE = "SLM_OCR_TARGET_EXTRA_ENGINE_HEADERS"
 
 
 class SettingsError(Exception):

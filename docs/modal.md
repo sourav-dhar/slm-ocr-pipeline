@@ -2,7 +2,7 @@
 
 Real GPUs are only on [Modal](https://modal.com), which bills by the second. What runs on or talks to Modal is in [`targets/modal/`](https://github.com/daharalabs/slm-ocr-pipeline/tree/main/targets/modal/) (`slm_ocr_modal`), a package of its own with the only dependency on the `modal` client ([milestone 4 breakdown](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/plans/milestone-04-inference-on-modal.md), C51).
 
-So far it holds the **budget guard**, the **launcher** that every spending command goes through, and [the engines' definitions](#the-engines). No command spends anything yet: the recipes that run an engine come with the later tasks of milestone 4.
+So far it holds the **budget guard**, the **launcher** that every spending command goes through, [the engines' definitions](#the-engines) and [the Modal target's app](#the-modal-target). No command spends anything yet: the recipes that run an engine or the target come with later tasks of milestones 4 and 6.
 
 A **session** on this page is one run of an app by the launcher, and its **ceiling** the most that run can be billed for.
 
@@ -118,6 +118,55 @@ Each image is the publisher's, pinned by its index digest ([`NOTICE`](https://gi
 ### Inside the container
 
 A wrapper, [`timeline.py`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/targets/modal/src/slm_ocr_modal/timeline.py), starts the engine as a child process and passes its output through. It refuses to start one unless the weights' marker names the manifest in [`weights.py`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/targets/modal/src/slm_ocr_modal/weights.py), records when the container started, when the engine's process started, when its log says the weights are loaded and when `/health` first answers 200 (`container_started`, `engine_process_started`, `weights_loaded` and `engine_ready`, the points of C60), writes those times to the `modal.Dict` `slm-ocr-cold-start` under the engine's name, and ends the container with the engine's exit status. It runs on the image's own Python, so it uses the standard library and `modal` only. The download that writes the weights and their marker comes with task 4.2; until it has run, no engine starts.
+
+## The Modal target
+
+The Modal **target** serves the [contract](contract.md) with one Modal app, `slm-ocr-target`, built by [`apps/target.py`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/targets/modal/src/slm_ocr_modal/apps/target.py) ([milestone 6 breakdown](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/plans/milestone-06-modal-target.md), C172). It has not run on Modal yet, and no command runs it there: the launcher's sessions for it are task 6.5. It [runs locally](contract.md#the-modal-targets-application-locally) without Modal.
+
+| Function | What it does | Endpoint | CPU cores, memory | Containers | Dollars a second |
+| --- | --- | --- | --- | --- | --- |
+| `api` | Serves the contract, up to 32 requests at once, and checks each document in a process of its own, at most 2 at once | Web, proxy authentication | 1 to 2, 2 to 4 GiB | 1 | 0.00003508 |
+| `parse` | Parses one **job** to its ending, in the worker's [parse process](worker.md), with a `timeout` of 7,200 s and no retries | None | 4, 8 GiB | 2 | 0.00014032 |
+| `serve`, the engine | [`vllm-glm-ocr`](#the-engines), as milestone 4 builds it | Web, proxy authentication | 4, 16 to 24 GiB, one `L4` | 1 | 0.00031168 |
+| `serve`, the simulator | The [simulator](simulator.md), in the engine's place, for runs that need no recognition | Web, proxy authentication | 1, 1 GiB | 1 | 0.00001532 |
+| `sweep` | Every hour while deployed, deletes expired jobs; past the session's deadline, stops the app | None | 0.25, 256 to 512 MiB | 1 | 0.000004385 |
+
+Dollars a second are at the function's limits, over all the containers it may have, at [the guard's prices](#the-ceiling-of-a-session). The app costs at most **$0.000491465 a second** with the real engine and **$0.000195105** with the simulator; the guard takes its figures from what the app is built from ([`target_resources`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/targets/modal/src/slm_ocr_modal/budget.py)). `max_containers` is set on every function, none is kept warm, and each scales down 60 s after its last input.
+
+`api` also sweeps expired jobs when a container starts. `parse` reaches the engine at its web URL, through Modal's proxy. It sends the proxy token's headers from the Modal Secret `slm-ocr-engine-proxy`, which holds `SLM_OCR_ENGINE_HEADERS`; no other function is given it.
+
+### What a session fixes
+
+The app is built for one **session**, from these, which each function gets as variables:
+
+| Variable | Given to | Meaning |
+| --- | --- | --- |
+| `SLM_OCR_TARGET_ENGINE` | every function | `vllm-glm-ocr` or `simulator` |
+| `SLM_OCR_TARGET_JOBS_DICT` | every function | The session's `modal.Dict`, which holds its jobs ([ADR 0011](adr/0011-the-modal-target-keeps-jobs-in-a-modal-dict.md)) and which must exist before the app runs |
+| `SLM_OCR_TARGET_STOP_AT` | every function | The session's deadline: from then on `api` takes no document, `parse` ends its job and `sweep` stops the app |
+| `SLM_OCR_TARGET_EXTRA_ENGINE_HEADERS` | `parse` | Test-only headers for the engine; refused unless the engine is the simulator |
+| `SLM_OCR_MAX_TOKENS` | `parse` | The most a response may have, for the suite's `partial` outcome; refused unless the engine is the simulator |
+
+In a container, Modal imports the app's module, which builds the same functions again from these variables.
+
+### The images
+
+Two images, the project's own, built by Modal and published nowhere, both on the worker's base, `python:3.12-slim-trixie`, with the variables that turn telemetry off ([`target/images.py`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/targets/modal/src/slm_ocr_modal/target/images.py); [`NOTICE`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/NOTICE) has what each carries):
+
+- **The target's**, for `api`, `parse` and `sweep`: the third-party packages of [`targets/modal/requirements.txt`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/targets/modal/requirements.txt), an export of `uv.lock` installed with `--require-hashes`; the layout model's weights, added from the checked local copy and checked again; and wheels of `slm-ocr`, `slm-ocr-worker` and `slm-ocr-modal`, built from the checkout and installed with `--no-deps`. Modal mounts its own client into the container.
+- **The simulator's**: the simulator's program, copied out of its pinned image, which is distroless and so cannot run as a Modal function, and [`simulator/config.yaml`](https://github.com/daharalabs/slm-ocr-pipeline/blob/main/simulator/config.yaml).
+
+After `uv.lock` changes, `just modal-target-requirements` writes the export again; `just check` fails until it matches.
+
+### How it is tested
+
+Without Modal, and with nothing that contacts it:
+
+- The app is built for both engines with the client pointed at a closed port, and a test reads each function's settings and the guard's ceiling; every step of both images is generated.
+- The delivery over Modal's function calls, the backstop, the sweep and the bodies of the functions run against stand-ins for the Dict, `spawn` and `FunctionCall` that behave as the pinned client does.
+- `just modal-images` builds both images with Docker from the steps Modal would be given, and `just test-modal-images` runs the checker, the parse process's check and the simulator in them. CI's `modal-images` job runs both.
+
+What only Modal can show is left to tasks 6.7 and 6.8: its image builder, proxy authentication, the Dict's limits, `get_current_stats()`, an input run again after a preemption, the schedule, and whether `sweep` may stop its own app.
 
 ## Commands
 

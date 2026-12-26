@@ -15,6 +15,7 @@ import modal
 import modal.image
 import pytest
 
+from app_support import settings
 from slm_ocr_modal import engines, timeline, weights
 from slm_ocr_modal.apps import engine as apps
 from slm_ocr_modal.budget import engine_resources, session_ceiling
@@ -58,17 +59,6 @@ class Built:
             for line in layer(builder_version).commands
             if line != "FROM base"
         ]
-
-
-def settings(handle: Any) -> Any:
-    """What Modal holds of a built function, its ``FunctionInfo``. Not by
-    ``handle.info()``: that starts the client's event-loop thread, which lives on
-    and keeps coverage tracing in later tests that pause it."""
-    held = cast("dict[str, Any]", vars(handle))
-    implementation: Any = next(
-        value for name, value in held.items() if name.startswith("_sync_original")
-    )
-    return implementation._function_info
 
 
 def build(spec: EngineSpec, monkeypatch: pytest.MonkeyPatch) -> Built:

@@ -4,10 +4,11 @@ call afterwards (C173).
 The job's state is its record's, written by the parse. The call is asked about
 only as a backstop, for an ending that could not be recorded.
 
-``LocalDelivery`` stands in for Modal's function calls on the local server and
-in CI (C180): Modal has no local emulator. As ``parse``'s containers, it runs a
-bounded number of jobs at once, each on the event loop of a thread of its own;
-the others wait.
+``ModalDelivery`` is the delivery over those function calls.
+
+``LocalDelivery`` stands in for them on the local server and in CI (C180):
+Modal has no local emulator. As ``parse``'s containers, it runs a bounded number
+of jobs at once, each on the event loop of a thread of its own; the others wait.
 """
 
 import asyncio
@@ -17,7 +18,16 @@ import uuid
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future
 from types import TracebackType
-from typing import Any, Protocol, Self
+from typing import Any, Protocol, Self, cast
+
+import modal
+from modal.exception import (
+    ExecutionError,
+    FunctionTimeoutError,
+    InternalFailure,
+    OutputExpiredError,
+    RemoteError,
+)
 
 logger = logging.getLogger("slm_ocr_modal.target.delivery")
 
@@ -38,6 +48,86 @@ class Delivery(Protocol):
     def unfinished(self) -> int:
         """The jobs waiting or running."""
         ...
+
+
+class ParseCallError(Exception):
+    """The one exception the ``parse`` function lets out, which names only the
+    type of what failed, so that the poll can tell it from a failure of its own
+    and nothing of the failure's message leaves the container."""
+
+
+class _Spawned(Protocol):
+    @property
+    def object_id(self) -> str: ...
+
+
+class _Stats(Protocol):
+    @property
+    def backlog(self) -> int: ...
+
+    @property
+    def num_running_inputs(self) -> int: ...
+
+
+class ParseFunction(Protocol):
+    """What is used of the ``parse`` function, a ``modal.Function``."""
+
+    def spawn(self, job_id: str, /) -> _Spawned: ...
+
+    def get_current_stats(self) -> _Stats: ...
+
+
+class Call(Protocol):
+    """What is used of a ``modal.FunctionCall``."""
+
+    def get(self, timeout: float) -> object: ...
+
+
+def _function_call(call_id: str) -> Call:
+    return cast("Call", modal.FunctionCall.from_id(call_id))
+
+
+# What a poll raises for a call that has ended in an error (C173). The built-in
+# ``TimeoutError``, which is none of these, means the call has not ended, and
+# anything else that the poll could not be made.
+_ENDED_IN_ERROR = (
+    ParseCallError,
+    OutputExpiredError,
+    FunctionTimeoutError,
+    InternalFailure,
+    RemoteError,
+    ExecutionError,
+)
+
+
+class ModalDelivery:
+    """The delivery over Modal's function calls (C173, C188): a job's call is
+    spawned on ``parse`` and then only polled, without waiting."""
+
+    def __init__(
+        self,
+        parse: ParseFunction,
+        calls: Callable[[str], Call] = _function_call,
+    ) -> None:
+        self._parse = parse
+        self._calls = calls
+
+    def spawn(self, job_id: str) -> str:
+        return self._parse.spawn(job_id).object_id
+
+    def call_ended(self, call_id: str) -> bool:
+        try:
+            self._calls(call_id).get(timeout=0)
+        except TimeoutError:
+            return False
+        except _ENDED_IN_ERROR:
+            pass
+        return True
+
+    def unfinished(self) -> int:
+        """What ``parse`` has waiting and running."""
+        stats = self._parse.get_current_stats()
+        return stats.backlog + stats.num_running_inputs
 
 
 # ``parse``'s ``max_containers``, each of which takes one job at a time (C172).

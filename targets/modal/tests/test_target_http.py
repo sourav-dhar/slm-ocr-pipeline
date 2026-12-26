@@ -22,6 +22,7 @@ import pytest
 from modal.exception import ConnectionError as ModalConnectionError
 from starlette.applications import Starlette
 
+from asgi_support import send
 from fake_dict import FakeDict
 from slm_ocr_contract.suite.checks import check_response
 from slm_ocr_contract.suite.documents import (
@@ -122,23 +123,6 @@ class Target:
 
     def result(self, job_id: str) -> httpx.Response:
         return self.send("GET", f"/v1/jobs/{job_id}/result")
-
-
-def send(
-    app: Starlette,
-    method: str,
-    path: str,
-    body: bytes = b"",
-    headers: dict[str, str] | None = None,
-) -> httpx.Response:
-    async def request() -> httpx.Response:
-        transport = httpx.ASGITransport(app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://target"
-        ) as client:
-            return await client.request(method, path, content=body, headers=headers)
-
-    return asyncio.run(request())
 
 
 def assert_problem(
